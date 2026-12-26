@@ -1,0 +1,1527 @@
+"use strict";
+const $ = (s) => document.querySelector(s),
+  $$ = (s) => [...document.querySelectorAll(s)];
+const dlg = $("#dialog"),
+  menu = $("#popover"),
+  main = $("#main");
+const esc = (s) =>
+  String(s ?? "").replace(
+    /[&<>"']/g,
+    (x) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        x
+      ],
+  );
+const icon = (n, s = 18) =>
+  '<svg width="' +
+  s +
+  '" height="' +
+  s +
+  '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  icons[n] +
+  "</svg>";
+function btn(act, label, ico = "", cls = "", title = "", size = 17) {
+  return (
+    '<button type="button" class="' +
+    cls +
+    '" data-act="' +
+    act +
+    '" ' +
+    (title
+      ? 'title="' + esc(title) + '" aria-label="' + esc(title) + '"'
+      : "") +
+    ">" +
+    (ico ? icon(ico, size) : "") +
+    label +
+    "</button>"
+  );
+}
+const cash = (n) =>
+  (n / 100).toLocaleString("de-DE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }) + " €";
+const short = (d) => d.slice(0, 10).split("-").reverse().join("/");
+const dateLong = (d) =>
+  new Date(d + "T12:00:00").toLocaleDateString("es-ES", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+const diff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000);
+const sum = (list, field = "balance") => list.reduce((v, r) => v + r[field], 0);
+const norm = (s) =>
+  s
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+const pretty = (s) =>
+  s === s.toUpperCase()
+    ? s.toLowerCase().replace(/(^|[\s.'-])\p{L}/gu, (v) => v.toUpperCase())
+    : s;
+const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
+const periods = {
+  1: "Cada día",
+  3: "Cada 3 días",
+  7: "Cada semana",
+  14: "Cada 2 semanas",
+  30: "Cada 30 días",
+};
+const labels = [
+  "Hasta 60 días",
+  "61 a 180 días",
+  "181 a 365 días",
+  "Más de 365 días",
+];
+const bucket = (n) => (n <= 60 ? 0 : n <= 180 ? 1 : n <= 365 ? 2 : 3);
+const portfolio = () => (mode === "demo" ? "Cartera de prueba" : "Mi cartera");
+const titles = {
+  home: "Cartera de cobros",
+  clients: "Clientes",
+  history: "Historial",
+  alerts: "Avisos de cobro",
+};
+let mode = localStorage.cqMode === "real" ? "real" : "demo",
+  view = "home",
+  data,
+  customers = [],
+  active = [],
+  alerts = [],
+  pending = [],
+  events = [];
+let filters,
+  order,
+  desc,
+  page,
+  graph = "amount",
+  currentFile,
+  currentRows,
+  timer,
+  lastToast,
+  busy = false;
+function reset() {
+  filters = { search: "", rank: "", age: "", status: "", min: "" };
+  order = view === "history" ? "time" : view === "clients" ? "name" : "score";
+  desc = order !== "name";
+  page = 1;
+}
+reset();
+function toast(text, act = "", label = "Ver avisos") {
+  clearTimeout(timer);
+  const t = $("#toast");
+  t.innerHTML =
+    esc(text) +
+    (act ? btn(act, label, "", "toastLink") : "") +
+    btn("dismiss", "", "X", "plain", "Cerrar", 16);
+  t.hidden = false;
+  timer = setTimeout(() => (t.hidden = true), 6500);
+}
+function fail(e) {
+  const box = $("#error");
+  if (dlg.open && box) {
+    box.textContent = e.message;
+    box.hidden = false;
+    box.scrollIntoView({ block: "nearest" });
+  } else toast(e.message);
+}
+function prepare(d) {
+  data = d;
+  const byClient = new Map();
+  customers = d.clients.map((c, i) => {
+    const item = {
+      ...c,
+      i,
+      name: pretty(c.name),
+      original: c.name,
+      docs: [],
+      all: [],
+    };
+    byClient.set(c.code, item);
+    return item;
+  });
+  const byDoc = new Map();
+  pending = [];
+  events = [];
+  for (const doc of d.docs) {
+    const c = byClient.get(doc.code);
+    byDoc.set(doc.id, doc);
+    doc.age = diff(d.today, doc.due);
+    c.all.push(doc);
+    if (doc.balance) {
+      c.docs.push(doc);
+      pending.push(doc);
+    }
+    events.push({
+      c,
+      doc,
+      kind: doc.source === "PDF" ? "Importación PDF" : "Alta manual",
+      amount: doc.amount,
+      time: doc.created,
+      date: doc.created,
+    });
+  }
+  for (const p of d.payments) {
+    const doc = byDoc.get(p.doc),
+      c = byClient.get(doc.code);
+    events.push({
+      c,
+      doc,
+      p,
+      kind: p.reversed ? "Pago anulado" : "Pago recibido",
+      time: p.created,
+      date: p.paid,
+      amount: p.amount,
+    });
+    if (p.reversed)
+      events.push({
+        c,
+        doc,
+        kind: "Anulación",
+        time: p.reversed,
+        date: p.reversed,
+        amount: p.amount,
+      });
+  }
+  for (const c of customers) {
+    c.amount = sum(c.docs);
+    c.count = c.docs.length;
+    c.due = c.docs[0]?.due;
+    c.age = c.docs[0]?.age ?? -Infinity;
+    c.score =
+      c.age < 0
+        ? 0
+        : 60 * Math.min(c.age / 365, 1) + 40 * Math.min(c.amount / 100000, 1);
+    c.rank = c.score >= 60 ? "Alta" : c.score >= 25 ? "Media" : "Baja";
+    c.search = norm(
+      [c.name, c.code, c.phone, ...c.all.map((r) => r.ref)].join(" "),
+    );
+  }
+  active = customers.filter((c) => c.amount);
+  alerts = active.filter((c) => c.age >= 0 && c.next <= data.today);
+}
+async function refresh() {
+  const d = await request("state");
+  prepare(d);
+  render();
+}
+function navigate(v) {
+  view = v;
+  reset();
+  dlg.close();
+  render();
+  window.scrollTo(0, 0);
+}
+function render() {
+  document.title = "CobrosQuin · " + titles[view];
+  $("#top").innerHTML =
+    '<button data-act="home" class="brand"><img src="./logo.svg" width="34" alt="">Cobros<span>Quin</span></button><nav>' +
+    [
+      ["home", "Cartera", "Wallet"],
+      ["clients", "Clientes", "Users"],
+      ["history", "Historial", "History"],
+    ]
+      .map(([a, l, i]) => btn(a, l, i, view === a ? "selected" : "", "", 18))
+      .join("") +
+    btn(
+      "alerts",
+      "Avisos" + (alerts.length ? "<i></i>" : ""),
+      "Bell",
+      "mobile " + (view === "alerts" ? "selected" : ""),
+    ) +
+    '</nav><div class="profile">' +
+    btn(
+      "alerts",
+      alerts.length ? "<i></i>" : "",
+      "Bell",
+      "bell " + (view === "alerts" ? "selected" : ""),
+      "Avisos de cobro" + (alerts.length ? " (" + alerts.length + ")" : ""),
+      21,
+    ) +
+    '<span class="divider"></span>' +
+    btn(
+      "profile",
+      '<span class="user">JQ</span><span class="profile-name">Joaquín<small>' +
+        portfolio() +
+        "</small></span>" +
+        icon("ChevronDown", 16),
+      "",
+      "userMenu",
+      "Cambiar cartera y ajustes",
+    ) +
+    "</div>";
+  let actions =
+    view === "alerts"
+      ? btn("period", "Configurar avisos", "Settings") +
+        (alerts.length
+          ? btn("allReviewed", "Marcar como revisados", "CheckCheck", "primary")
+          : "")
+      : view === "history"
+        ? btn("download", "Exportar CSV", "Download")
+        : btn("pdf", "Importar PDF", "Upload") +
+          btn("new", "Nuevo cobro", "Plus", "primary", "", 20);
+  main.dataset.view = view;
+  main.innerHTML =
+    '<div class="heading"><div><h1>' +
+    titles[view] +
+    '</h1><div class="today">' +
+    icon("CalendarDays", 16) +
+    "<span>" +
+    dateLong(data.today) +
+    '</span></div></div><div class="actions">' +
+    actions +
+    "</div></div>" +
+    (view === "home"
+      ? '<section class="summary" id="summary"></section>'
+      : "") +
+    (view === "alerts"
+      ? '<div class="notice">' +
+        icon("BellRing", 20) +
+        "<div><b>" +
+        plural(alerts.length, "cliente por revisar", "clientes por revisar") +
+        "</b><br>Se avisa desde el vencimiento y de nuevo tras cada revisión. Frecuencia general: " +
+        periods[data.period].toLowerCase() +
+        ".</div></div>"
+      : "") +
+    '<section class="panel"><div class="toolbar"><h2>' +
+    (view === "home"
+      ? "Deuda por cliente"
+      : view === "clients"
+        ? "Todos los clientes"
+        : view === "alerts"
+          ? "Seguimiento"
+          : "Movimientos") +
+    ' <span id="counter"></span></h2><div class="tools">' +
+    '<label class="search">' +
+    icon("Search", 18) +
+    '<input id="search" aria-label="Buscar" type="search" value="' +
+    esc(filters.search) +
+    '" placeholder="' +
+    (view === "history" ? "Buscar movimiento…" : "Buscar cliente…") +
+    '"></label>' +
+    (view !== "history"
+      ? btn("filters", "Filtros", "SlidersHorizontal", "filter")
+      : "") +
+    btn(
+      "sort",
+      '<span id="sortText"></span>' + icon("ChevronDown", 15),
+      "ArrowUpDown",
+      "sort",
+    ) +
+    (view !== "history"
+      ? btn("download", "", "Download", "square", "Exportar CSV", 18)
+      : "") +
+    '</div></div><div id="chips"></div><div id="list"></div></section>';
+  if (view === "home") summary();
+  $("#search").oninput = (e) => {
+    filters.search = e.target.value;
+    page = 1;
+    list();
+  };
+  list();
+}
+function summary() {
+  const total = sum(pending),
+    groups = labels.map((_, i) => pending.filter((d) => bucket(d.age) === i));
+  const vals = groups.map((g) => (graph === "amount" ? sum(g) : g.length));
+  const waves = Array.from(
+    { length: 28 },
+    (_, i) =>
+      '<path d="M-10 ' +
+      (139 + i * 3) +
+      " C100 " +
+      (75 + i * 5) +
+      " 130 " +
+      (221 - i * 2) +
+      " 245 " +
+      (118 + i * 2) +
+      " S345 " +
+      (30 + i * 5) +
+      " 510 " +
+      (-32 + i * 4) +
+      '"/>',
+  ).join("");
+  $("#summary").innerHTML =
+    '<article class="total"><svg class="waves" viewBox="0 0 470 180" preserveAspectRatio="none" fill="none" stroke="currentColor">' +
+    waves +
+    '</svg><div class="metric">' +
+    icon("Wallet", 20) +
+    "Total pendiente</div><strong>" +
+    cash(total) +
+    '</strong><div class="totalInfo">' +
+    icon("Users", 17) +
+    plural(active.length, "cliente") +
+    "<em></em>" +
+    icon("FileText", 16) +
+    plural(pending.length, "documento") +
+    "</div></article>" +
+    '<article class="ages ' +
+    (sessionStorage.cqGraph === "open" ? "expanded" : "") +
+    '"><div class="ageTitle"><h2>Antigüedad de la deuda</h2>' +
+    btn(
+      "expand",
+      "Antigüedad de la deuda" + icon("ChevronDown", 18),
+      "",
+      "mobile plain",
+    ) +
+    btn(
+      "graph",
+      (graph === "amount" ? "Por importe" : "Por documentos") +
+        icon("ChevronDown", 14),
+      "",
+      "plain",
+    ) +
+    "</div>" +
+    '<div class="bar">' +
+    vals
+      .map((v, i) =>
+        v ? '<span class="g' + i + '" style="flex:' + v + '"></span>' : "",
+      )
+      .join("") +
+    '</div><div class="legend">' +
+    labels
+      .map(
+        (l, i) =>
+          '<div><div><i class="g' +
+          i +
+          '"></i>' +
+          l +
+          "</div><b>" +
+          (graph === "amount" ? cash(vals[i]) : vals[i]) +
+          "</b></div>",
+      )
+      .join("") +
+    "</div></article>";
+}
+const sortLabels = {
+  name: "Cliente",
+  count: "Documentos",
+  age: "Antigüedad",
+  amount: "Importe",
+  score: "Prioridad",
+  time: "Fecha",
+  next: "Próximo aviso",
+};
+function filtered() {
+  const q = norm(filters.search.trim());
+  const rows =
+    view === "history" ? events : view === "clients" ? customers : active;
+  return rows
+    .filter((r) => {
+      if (view === "history")
+        return (
+          r.c.search +
+          " " +
+          norm(r.kind + " " + (r.p?.note || ""))
+        ).includes(q);
+      return (
+        r.search.includes(q) &&
+        (!filters.rank || (r.rank === filters.rank && r.count)) &&
+        (!filters.age || (r.count && String(bucket(r.age)) === filters.age)) &&
+        (!filters.min || r.amount >= Number(filters.min) * 100) &&
+        (!filters.status ||
+          (filters.status === "Vencida"
+            ? r.age > 0
+            : filters.status === "Al día"
+              ? !r.count
+              : filters.status === "Por revisar"
+                ? alerts.includes(r)
+                : r.age <= 0 && r.count))
+      );
+    })
+    .sort((a, b) => {
+      if (view === "alerts" && alerts.includes(a) !== alerts.includes(b))
+        return alerts.includes(a) ? -1 : 1;
+      let x = order === "name" && view === "history" ? a.c.name : a[order],
+        y = order === "name" && view === "history" ? b.c.name : b[order];
+      return (
+        (desc ? -1 : 1) *
+          (typeof x === "string" ? x.localeCompare(y, "es") : x - y) ||
+        b.age - a.age ||
+        b.amount - a.amount
+      );
+    });
+}
+function clientCell(c) {
+  const initials = c.name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((s) => s[0])
+    .join("")
+    .toUpperCase();
+  return (
+    '<div class="person"><span class="avatar a' +
+    (c.i % 6) +
+    '">' +
+    esc(initials) +
+    "</span><div><b>" +
+    esc(c.name) +
+    "</b><small>N.º " +
+    esc(c.code) +
+    "</small></div></div>"
+  );
+}
+const badge = (c) =>
+  c.count
+    ? '<span class="badge ' + c.rank + '"><i></i>' + c.rank + "</span>"
+    : '<span class="badge Baja">Al día</span>';
+const ageText = (c) =>
+  !c.due
+    ? "—"
+    : c.age < 0
+      ? "En " + plural(-c.age, "día")
+      : c.age === 0
+        ? "Hoy"
+        : plural(c.age, "día");
+function list() {
+  const hist = view === "history",
+    all = view === "clients",
+    av = view === "alerts",
+    rows = filtered();
+  const cols = hist
+    ? [
+        ["Cliente", "name"],
+        ["Movimiento"],
+        ["Documento"],
+        ["Fecha", "time"],
+        ["Importe", "amount"],
+        [""],
+      ]
+    : [
+        ["Cliente", "name"],
+        [all ? "Teléfono" : "Documentos", all ? null : "count"],
+        [av ? "Próximo aviso" : "Vencimiento", av ? "next" : "age"],
+        ["Antigüedad", "age"],
+        ["Pendiente", "amount"],
+        ["Prioridad", "score"],
+        [""],
+      ];
+  $("#counter").textContent = rows.length;
+  $("#sortText").textContent = sortLabels[order];
+  const chips = Object.entries(filters)
+    .filter(([k, v]) => v && k !== "search")
+    .map(([k, v]) =>
+      btn(
+        "clear:" + k,
+        esc(k === "age" ? labels[v] : k === "min" ? "Desde " + v + " €" : v) +
+          icon("X", 13),
+        "",
+        "chip",
+      ),
+    );
+  $("#chips").innerHTML = chips.join("");
+  const head = cols
+    .map(
+      ([l, k]) =>
+        "<th>" +
+        (!k
+          ? l
+          : btn(
+              "order:" + k,
+              l +
+                (order === k && l !== "Vencimiento"
+                  ? icon(desc ? "ArrowDown" : "ArrowUp", 14)
+                  : ""),
+              "",
+              "plain",
+            )) +
+        "</th>",
+    )
+    .join("");
+  const size = 10,
+    pages = Math.ceil(rows.length / size);
+  page = Math.max(1, Math.min(pages, page));
+  const start = (page - 1) * size;
+  const body = rows
+    .slice(start, start + size)
+    .map((r) => {
+      const c = hist ? r.c : r;
+      return (
+        '<tr data-act="detail:' +
+        c.i +
+        '"><td>' +
+        clientCell(c) +
+        "</td>" +
+        (hist
+          ? "<td>" +
+            r.kind +
+            (r.p?.note ? "<small>" + esc(r.p.note) + "</small>" : "") +
+            "</td><td>" +
+            esc(r.doc.ref) +
+            "</td><td>" +
+            short(r.date) +
+            '</td><td class="money">' +
+            cash(r.amount) +
+            "</td><td>" +
+            (r.p && !r.p.reversed
+              ? btn("reverse:" + r.p.id, "", "Undo2", "plain", "Anular pago")
+              : btn(
+                  "detail:" + c.i,
+                  "",
+                  "ChevronRight",
+                  "plain",
+                  "Ver cliente",
+                )) +
+            "</td>"
+          : "<td>" +
+            (all
+              ? esc(c.phone || "—")
+              : '<span class="count">' +
+                icon("FileText", 16) +
+                c.count +
+                "</span>") +
+            "</td><td>" +
+            (av
+              ? alerts.includes(c)
+                ? '<b class="red">Por revisar</b>'
+                : short(c.next > c.due ? c.next : c.due)
+              : c.due
+                ? short(c.due)
+                : "—") +
+            "</td><td>" +
+            ageText(c) +
+            '</td><td class="money">' +
+            cash(c.amount) +
+            "</td><td>" +
+            badge(c) +
+            (c.count
+              ? btn("collect:" + c.i, "Cobrar", "", "mobile collect")
+              : "") +
+            "</td><td>" +
+            btn(
+              "row:" + c.i,
+              "",
+              "Ellipsis",
+              "plain dotbtn",
+              "Acciones de " + c.name,
+              21,
+            ) +
+            "</td>") +
+        "</tr>"
+      );
+    })
+    .join("");
+  $("#list").innerHTML = rows.length
+    ? '<div class="scroll"><table><thead><tr>' +
+      head +
+      "</tr></thead><tbody>" +
+      body +
+      "</tbody></table></div><footer><span>Mostrando " +
+      (start + 1) +
+      "–" +
+      Math.min(start + size, rows.length) +
+      " de " +
+      rows.length +
+      "</span><div>" +
+      btn("prev", "", "ChevronLeft", "square", "Anterior") +
+      "<span>" +
+      page +
+      " / " +
+      pages +
+      "</span>" +
+      btn("next", "", "ChevronRight", "square", "Siguiente") +
+      "</div></footer>"
+    : '<div class="empty">' +
+      icon("Files", 32) +
+      "<b>" +
+      (chips.length || filters.search
+        ? "Sin resultados"
+        : hist
+          ? "Aún no hay movimientos"
+          : av
+            ? "Sin avisos pendientes"
+            : "La cartera está vacía") +
+      "</b>" +
+      (chips.length || filters.search
+        ? btn("reset", "Limpiar filtros")
+        : hist || av
+          ? ""
+          : "Importa un PDF o registra un nuevo cobro.") +
+      "</div>";
+  if (rows.length) {
+    $("[data-act=prev]").disabled = page === 1;
+    $("[data-act=next]").disabled = page === pages;
+  }
+}
+
+function pop(el, items) {
+  menu.innerHTML = items
+    .map(([a, l, i]) => (a ? btn(a, esc(l), i, "plain") : "<hr>"))
+    .join("");
+  menu.hidden = false;
+  const r = el.getBoundingClientRect();
+  menu.style.left =
+    Math.max(
+      8,
+      Math.min(innerWidth - menu.offsetWidth - 8, r.right - menu.offsetWidth),
+    ) + "px";
+  const maxY = innerHeight - (matchMedia("(max-width:740px)").matches ? 78 : 8);
+  menu.style.top =
+    Math.max(
+      6,
+      r.bottom + menu.offsetHeight + 12 > maxY
+        ? r.top - menu.offsetHeight - 6
+        : r.bottom + 6,
+    ) + "px";
+}
+function modal(title, body, ok = "", onSubmit = null, wide = false) {
+  dlg.className = wide ? "wide" : "";
+  dlg.innerHTML =
+    '<form><div class="modalTitle"><h2>' +
+    esc(title) +
+    "</h2>" +
+    btn("close", "", "X", "plain", "Cerrar", 21) +
+    '</div><div class="modalBody">' +
+    body +
+    '<div role="alert" id="error" hidden></div></div>' +
+    (ok
+      ? '<div class="modalFoot">' +
+        btn("close", "Cancelar") +
+        '<button class="primary" type="submit">' +
+        esc(ok) +
+        "</button></div>"
+      : "") +
+    "</form>";
+  if (!dlg.open) dlg.showModal();
+  $(".modalBody").scrollTop = 0;
+  dlg.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!onSubmit || busy) return;
+    busy = true;
+    const submit = dlg.querySelector("[type=submit]");
+    submit.disabled = true;
+    try {
+      await onSubmit(Object.fromEntries(new FormData(e.target)));
+    } catch (e) {
+      fail(e);
+    } finally {
+      busy = false;
+      submit.disabled = false;
+    }
+  };
+}
+function field(name, label, value = "", attrs = "") {
+  return (
+    "<label>" +
+    label +
+    '<input name="' +
+    name +
+    '" value="' +
+    esc(value) +
+    '" ' +
+    attrs +
+    "></label>"
+  );
+}
+function select(name, label, options, value = "") {
+  return (
+    "<label>" +
+    label +
+    '<select name="' +
+    name +
+    '">' +
+    Object.entries(options)
+      .map(
+        ([k, v]) =>
+          '<option value="' +
+          esc(k) +
+          '" ' +
+          (String(value) === k ? "selected" : "") +
+          ">" +
+          esc(v) +
+          "</option>",
+      )
+      .join("") +
+    "</select></label>"
+  );
+}
+function cents(s) {
+  let v = s.trim().replace(/\s|€/g, "");
+  if (v.includes(",") && /^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(v))
+    v = v.replaceAll(".", "");
+  if (!/^\d+([.,]\d{1,2})?$/.test(v))
+    throw Error("Usa un importe como 1234,56.");
+  return Math.round(Number(v.replace(",", ".")) * 100);
+}
+async function mutate(action, p, message, stay = false) {
+  prepare(await request(action, p));
+  dlg.close();
+  render();
+  toast(message);
+  if (stay) detail(customers.find((c) => c.code === stay));
+}
+function newDebt(c, skip = false) {
+  if (mode === "demo" && !c && !skip) return switchPrompt("new");
+  modal(
+    "Nuevo cobro",
+    "<p>Registra un importe pendiente en <b>" +
+      portfolio() +
+      "</b>.</p>" +
+      select(
+        "existing",
+        "Cliente",
+        Object.fromEntries([
+          ["", "+ Crear cliente"],
+          ...customers.map((c) => ["c" + c.i, c.name + " · " + c.code]),
+        ]),
+        c ? "c" + c.i : "",
+      ) +
+      '<div id="newFields">' +
+      field(
+        "name",
+        "Nombre fiscal",
+        "",
+        'required maxlength="120" placeholder="Nombre o razón social"',
+      ) +
+      '<div class="pair">' +
+      field(
+        "code",
+        "Código de cliente",
+        "",
+        'maxlength="40" placeholder="Automático"',
+      ) +
+      field("phone", "Teléfono", "", 'maxlength="60" type="tel"') +
+      "</div></div>" +
+      '<div class="pair">' +
+      field(
+        "ref",
+        "N.º de documento",
+        "",
+        'maxlength="50" placeholder="Automático"',
+      ) +
+      field(
+        "amount",
+        "Importe (€)",
+        "",
+        'inputmode="decimal" required placeholder="0,00"',
+      ) +
+      "</div>" +
+      '<div class="pair">' +
+      field("issued", "Fecha de emisión", data.today, 'type="date" required') +
+      field("due", "Vencimiento", data.today, 'type="date" required') +
+      "</div>",
+    "Guardar cobro",
+    async (p) => {
+      if (p.existing) p.code = customers[Number(p.existing.slice(1))].code;
+      else if (
+        customers.some(
+          (c) => c.code.toLowerCase() === p.code.trim().toLowerCase(),
+        )
+      )
+        throw Error(
+          "Este código ya existe. Selecciona el cliente de la lista.",
+        );
+      p.amount = cents(p.amount);
+      await mutate("new", p, "Cobro añadido");
+      navigate("home");
+    },
+  );
+  const sel = $("[name=existing]");
+  sel.onchange = () => {
+    $("#newFields").hidden = !!sel.value;
+    $$("#newFields input").forEach((el) => (el.disabled = !!sel.value));
+  };
+  sel.onchange();
+}
+function edit(c) {
+  modal(
+    "Editar cliente",
+    field("name", "Nombre fiscal", c.original, 'required maxlength="120"') +
+      field("phone", "Teléfono", c.phone, 'maxlength="60"') +
+      select(
+        "period",
+        "Frecuencia de avisos",
+        { "": "General · " + periods[data.period], ...periods },
+        c.period ?? "",
+      ) +
+      '<label>Notas de seguimiento<textarea name="notes" rows="4" maxlength="2000">' +
+      esc(c.notes) +
+      "</textarea></label>",
+    "Guardar cambios",
+    (p) =>
+      mutate(
+        "edit",
+        { ...p, code: c.code, period: Number(p.period) || null },
+        "Cliente actualizado",
+        c.code,
+      ),
+  );
+}
+function detail(c) {
+  const docs = c.all
+    .map(
+      (r) =>
+        '<div class="doc"><div><b>' +
+        esc([r.series, r.ref].filter(Boolean).join(" ")) +
+        (r.part !== "1" ? " / " + esc(r.part) : "") +
+        "</b><small>Emisión " +
+        short(r.issued) +
+        " · Vto. " +
+        short(r.due) +
+        "</small></div><div><b>" +
+        cash(r.balance) +
+        "</b><small>de " +
+        cash(r.amount) +
+        "</small></div>" +
+        (r.balance
+          ? btn("pay:" + r.id, "Cobrar", "", "compact")
+          : '<span class="badge Baja">Cobrado</span>') +
+        "</div>",
+    )
+    .join("");
+  const payments = events
+    .filter((r) => r.c === c && r.p)
+    .sort((a, b) => b.time.localeCompare(a.time));
+  const reviews = alerts.includes(c);
+  modal(
+    c.name,
+    '<div class="details">' +
+      clientCell(c) +
+      btn("edit:" + c.i, "Editar", "Pencil", "compact") +
+      "</div><p>" +
+      esc(c.phone || "Sin teléfono") +
+      "</p>" +
+      (c.notes ? '<p class="notes">' + esc(c.notes) + "</p>" : "") +
+      '<div class="balance"><div>Pendiente <b>' +
+      cash(c.amount) +
+      "</b></div>" +
+      badge(c) +
+      "</div>" +
+      (c.count
+        ? '<div class="details follow"><div>' +
+          icon("Bell", 16) +
+          " " +
+          (reviews
+            ? "Revisión pendiente"
+            : "Próximo aviso · " + short(c.next > c.due ? c.next : c.due)) +
+          "<small>" +
+          periods[c.period || data.period] +
+          "</small></div>" +
+          (reviews
+            ? btn("review:" + c.i, "Marcar revisado", "Check", "compact")
+            : "") +
+          "</div>"
+        : "") +
+      '<div class="details"><h3>Documentos</h3>' +
+      btn("new:" + c.i, "Nuevo cobro", "Plus", "compact") +
+      "</div>" +
+      docs +
+      (payments.length
+        ? "<h3>Pagos</h3>" +
+          payments
+            .map(
+              (r) =>
+                '<div class="doc"><div>' +
+                short(r.date) +
+                " · " +
+                esc(r.doc.ref) +
+                "<small>" +
+                esc(r.p.note) +
+                "</small></div><b>" +
+                cash(r.amount) +
+                "</b>" +
+                (r.p.reversed
+                  ? "Anulado"
+                  : btn("reverse:" + r.p.id, "Anular", "", "compact")) +
+                "</div>",
+            )
+            .join("")
+        : ""),
+    "",
+    null,
+    true,
+  );
+}
+function payment(docs) {
+  function options() {
+    return Object.fromEntries(
+      docs.map((r) => [
+        r.id,
+        r.ref + " · " + short(r.due) + " · " + cash(r.balance),
+      ]),
+    );
+  }
+  modal(
+    "Registrar pago",
+    select("doc", "Documento pendiente", options(), docs[0].id) +
+      '<div class="pair">' +
+      field(
+        "amount",
+        "Importe recibido (€)",
+        "",
+        'inputmode="decimal" required',
+      ) +
+      field(
+        "paid",
+        "Fecha del pago",
+        data.today,
+        'type="date" required max="' + data.today + '"',
+      ) +
+      "</div>" +
+      field(
+        "note",
+        "Nota (opcional)",
+        "",
+        'maxlength="500" placeholder="Método de pago o referencia"',
+      ) +
+      "<p>Para un pago parcial, introduce solo la cantidad recibida.</p>",
+    "Registrar pago",
+    (p) =>
+      mutate(
+        "pay",
+        { ...p, amount: cents(p.amount) },
+        "Pago registrado",
+        docs[0].code,
+      ),
+  );
+  const sel = $("[name=doc]");
+  sel.onchange = () => {
+    $("[name=amount]").value = (
+      docs.find((r) => r.id == sel.value).balance / 100
+    )
+      .toFixed(2)
+      .replace(".", ",");
+  };
+  sel.onchange();
+}
+function switchPrompt(which) {
+  modal(
+    "Elegir cartera",
+    "<p>Ahora estás en la cartera de prueba con datos ficticios. Elige <b>Mi cartera</b> para trabajar sin ejemplos.</p><p>Los datos se guardan solo en este navegador. Puedes descargar una copia desde el menú de Joaquín.</p>" +
+      btn("keepDemo:" + which, "Continuar en la prueba"),
+    "Usar Mi cartera",
+    async () => {
+      mode = "real";
+      localStorage.cqMode = mode;
+      await refresh();
+      navigate("home");
+      which === "pdf" ? choosePDF() : newDebt();
+    },
+  );
+}
+function choosePDF(skip = false) {
+  if (mode === "demo" && !skip) return switchPrompt("pdf");
+  modal(
+    "Importar PDF",
+    "<p>Selecciona un listado <b>CARTERA COBROS</b> con texto. Se revisarán los subtotales y el total antes de guardar en <b>" +
+      portfolio() +
+      "</b>.</p>" +
+      '<label class="drop">' +
+      icon("FileUp", 34) +
+      '<b>Seleccionar PDF</b><span>o arrástralo aquí · hasta 20 MB</span><input type="file" id="pdf" accept=".pdf,application/pdf"></label>',
+  );
+  const area = $(".drop");
+  $("#pdf").onchange = (e) => preview(e.target.files[0]);
+  area.ondragover = (e) => {
+    e.preventDefault();
+    area.classList.add("over");
+  };
+  area.ondragleave = () => area.classList.remove("over");
+  area.ondrop = (e) => {
+    e.preventDefault();
+    preview(e.dataTransfer.files[0]);
+  };
+}
+async function preview(file) {
+  if (!file) return;
+  if (file.size > 20 * 1024 * 1024)
+    return fail(Error("El archivo supera el límite de 20 MB."));
+  const drop = $(".drop");
+  drop.innerHTML = "Leyendo documento…";
+  try {
+    const { rows } = await request("preview", file);
+    if (!dlg.open || !drop.isConnected) return;
+    const added = rows.filter((r) => r.status === "Nuevo");
+    modal(
+      "Revisar importación",
+      "<p>" +
+        esc(file.name) +
+        " · " +
+        portfolio() +
+        '</p><div class="balance"><div>' +
+        plural(rows.length, "documento") +
+        " · " +
+        plural(new Set(rows.map((r) => r.code)).size, "cliente") +
+        "<b>" +
+        cash(sum(rows, "amount")) +
+        "</b></div></div>" +
+        "<p><b>" +
+        added.length +
+        " nuevos · " +
+        cash(sum(added, "amount")) +
+        "</b>. Se omiten " +
+        (rows.length - added.length) +
+        " documentos existentes o con diferencias. Se conservan los pagos y saldos locales.</p>" +
+        '<div class="scroll"><table class="preview"><thead><tr><th>Cliente / Doc.</th><th>Vencimiento</th><th>Importe</th><th>Estado</th></tr></thead><tbody>' +
+        rows
+          .map(
+            (r) =>
+              "<tr><td>" +
+              esc(pretty(r.name)) +
+              "<small>" +
+              esc(r.code + " · " + r.series + " " + r.ref) +
+              "</small></td><td>" +
+              short(r.due) +
+              "</td><td>" +
+              cash(r.amount) +
+              "</td><td>" +
+              r.status +
+              "</td></tr>",
+          )
+          .join("") +
+        "</tbody></table></div>",
+      added.length ? "Importar " + added.length + " documentos" : "Cerrar",
+      async () => {
+        if (!added.length) {
+          dlg.close();
+          return;
+        }
+        const res = await request("import", file);
+        dlg.close();
+        await refresh();
+        navigate("home");
+        toast(
+          plural(
+            res.rows.filter((r) => r.status === "Nuevo").length,
+            "documento importado",
+            "documentos importados",
+          ),
+        );
+      },
+      true,
+    );
+  } catch (e) {
+    if (dlg.open && drop.isConnected) {
+      choosePDF(true);
+      fail(e);
+    }
+  }
+}
+function filterModal() {
+  const choices = (arr) =>
+    Object.fromEntries(["", ...arr].map((v) => [v, v || "Todos"]));
+  modal(
+    "Filtros",
+    select(
+      "rank",
+      "Prioridad",
+      choices(["Alta", "Media", "Baja"]),
+      filters.rank,
+    ) +
+      select(
+        "status",
+        "Estado",
+        choices([
+          "Vencida",
+          "Sin vencer",
+          "Por revisar",
+          ...(view === "clients" ? ["Al día"] : []),
+        ]),
+        filters.status,
+      ) +
+      select(
+        "age",
+        "Antigüedad del documento más antiguo",
+        { "": "Todas", ...labels },
+        filters.age,
+      ) +
+      field(
+        "min",
+        "Saldo mínimo (€)",
+        filters.min,
+        'type="number" step="0.01" min="0"',
+      ) +
+      btn("reset", "Limpiar filtros", "RotateCcw", "plain"),
+    "Aplicar filtros",
+    (p) => {
+      Object.assign(filters, p);
+      page = 1;
+      dlg.close();
+      list();
+    },
+  );
+}
+function noticeSetup() {
+  modal(
+    "Configurar avisos",
+    select("period", "Repetir tras cada revisión", periods, data.period) +
+      "<p>Se avisa de cada cliente con saldo vencido o que vence hoy. En su ficha puedes cambiar la frecuencia individual.</p>" +
+      "<p>Los avisos se comprueban al iniciar y cada minuto con el portal abierto. Los avisos de escritorio requieren permiso del navegador.</p>" +
+      '<label class="check"><input type="checkbox" name="desktop" ' +
+      (localStorage["desktop" + mode] === "on" ? "checked" : "") +
+      ">Mostrar avisos de escritorio</label>",
+    "Guardar",
+    async (p) => {
+      if (
+        p.desktop &&
+        (!("Notification" in window) ||
+          (await Notification.requestPermission()) !== "granted")
+      )
+        throw Error(
+          "Activa las notificaciones en el navegador o desmarca la opción.",
+        );
+      localStorage["desktop" + mode] = p.desktop ? "on" : "off";
+      await mutate("period", { period: Number(p.period) }, "Avisos guardados");
+      if (p.desktop) notify(true);
+    },
+  );
+}
+function notify(force = false) {
+  const key = "noticeDate-" + mode,
+    stamp = data.today;
+  if (!alerts.length || (!force && localStorage[key] === stamp)) return;
+  localStorage[key] = stamp;
+  const msg =
+    portfolio() +
+    " · " +
+    plural(alerts.length, "cliente por revisar", "clientes por revisar") +
+    " · " +
+    cash(sum(alerts, "amount"));
+  if (
+    localStorage["desktop" + mode] === "on" &&
+    "Notification" in window &&
+    Notification.permission === "granted"
+  ) {
+    try {
+      const n = new Notification("CobrosQuin", {
+        body: "Hay avisos pendientes de revisión.",
+        tag: mode,
+      });
+      n.onclick = () => {
+        window.focus();
+        if (!dlg.open) navigate("alerts");
+      };
+      return;
+    } catch {}
+  }
+  if (view !== "alerts") toast(msg, "alerts");
+}
+function download() {
+  const history = view === "history";
+  const rows = filtered().map((r) =>
+    history
+      ? [
+          r.c.code,
+          r.c.name,
+          r.kind,
+          r.doc.ref,
+          short(r.date),
+          cash(r.amount),
+          r.p?.note || "",
+        ]
+      : [
+          r.code,
+          r.name,
+          r.phone,
+          r.count,
+          r.due ? short(r.due) : "",
+          ageText(r),
+          cash(r.amount),
+          r.count ? r.rank : "Al día",
+        ],
+  );
+  rows.unshift(
+    history
+      ? [
+          "Código",
+          "Cliente",
+          "Movimiento",
+          "Documento",
+          "Fecha",
+          "Importe",
+          "Nota",
+        ]
+      : [
+          "Código",
+          "Cliente",
+          "Teléfono",
+          "Documentos",
+          "Vencimiento",
+          "Antigüedad",
+          "Pendiente",
+          "Prioridad",
+        ],
+  );
+  const csv = rows
+    .map((row) =>
+      row
+        .map(
+          (v) =>
+            '"' +
+            String(v)
+              .replace(/^[\s]*[=+@-]/, "'$&")
+              .replaceAll('"', '""') +
+            '"',
+        )
+        .join(";"),
+    )
+    .join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }),
+  );
+  a.download = "CobrosQuin-" + mode + "-" + view + "-" + data.today + ".csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+
+async function action(el) {
+  const [a, k] = el.dataset.act.split(":"),
+    c = customers[Number(k)];
+  if (a in titles) {
+    $("#toast").hidden = true;
+    navigate(a);
+    return;
+  }
+  switch (a) {
+    case "lock":
+      lockApp();
+      break;
+    case "install":
+      explainInstallation();
+      break;
+    case "promptInstall":
+      await promptInstall();
+      break;
+    case "profile":
+      pop(el, [
+        ...(!isAppWindow()
+          ? [["install", "Instalar app", "Download"], []]
+          : []),
+        [
+          "switch",
+          mode === "demo" ? "Ir a Mi cartera" : "Ir a Cartera de prueba",
+          "Database",
+        ],
+        ["period", "Configurar avisos", "Settings"],
+        ["help", "Cómo se prioriza", "Info"],
+        [],
+        ["backup", "Guardar copia", "Download"],
+        ["restore", "Restaurar copia", "Upload"],
+        [],
+        ["lock", "Bloquear sesión", "LockKeyhole"],
+      ]);
+      break;
+    case "switch": {
+      const prev = mode;
+      mode = mode === "demo" ? "real" : "demo";
+      try {
+        const d = await request("state");
+        localStorage.cqMode = mode;
+        prepare(d);
+        navigate("home");
+        toast(portfolio() + " activa");
+      } catch (e) {
+        mode = prev;
+        throw e;
+      }
+      break;
+    }
+    case "backup": {
+      const b = await request("backup"),
+        a = document.createElement("a");
+      a.href = URL.createObjectURL(
+        new Blob([JSON.stringify(b)], { type: "application/json" }),
+      );
+      a.download = "CobrosQuin-" + mode + "-" + isoDay() + ".json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      toast("Copia de " + portfolio() + " cifrada con tu contraseña actual.");
+      break;
+    }
+    case "restore": {
+      modal(
+        "Restaurar copia",
+        "<p>Selecciona una copia JSON de CobrosQuin. Se sustituirán todos los datos de <b>" +
+          portfolio() +
+          '</b> en este navegador. Guarda una copia antes de continuar.</p><input type="file" id="backup" accept=".json" required><label>Contraseña de la copia<input type="password" id="backupPass" autocomplete="off" placeholder="Si es de otro dispositivo"></label><label class="check"><input type="checkbox" required>Confirmo que quiero reemplazar esta cartera.</label>',
+        "Restaurar",
+        async () => {
+          const b = await unpackBackup(
+            JSON.parse(await $("#backup").files[0].text()),
+            $("#backupPass").value,
+          );
+          await mutate("restore", b, "Copia restaurada");
+          navigate("home");
+        },
+      );
+      break;
+    }
+    case "help":
+      modal(
+        "Prioridad de cobro",
+        "<p>Se combinan los días de retraso del documento más antiguo (hasta 60 puntos a los 365 días) y el saldo pendiente del cliente (hasta 40 puntos a los 1.000 €). Antes del vencimiento la prioridad es baja.</p><p>Alta desde 60 puntos, media desde 25 y baja por debajo de 25. Puedes ordenar por cualquier columna.</p><p>El gráfico agrupa cada documento por separado. El primer tramo incluye los que aún no han vencido.</p>",
+      );
+      break;
+    case "expand":
+      sessionStorage.cqGraph =
+        sessionStorage.cqGraph === "open" ? "closed" : "open";
+      summary();
+      break;
+    case "graph":
+      pop(el, [
+        ["unit:amount", "Por importe", "Coins"],
+        ["unit:count", "Por documentos", "Files"],
+      ]);
+      break;
+    case "unit":
+      graph = k;
+      summary();
+      break;
+    case "dismiss":
+      $("#toast").hidden = true;
+      break;
+    case "row":
+      pop(el, [
+        ["detail:" + k, "Ver detalle", "FileText"],
+        ...(c.count ? [["collect:" + k, "Registrar pago", "Banknote"]] : []),
+        ["new:" + k, "Nuevo cobro", "Plus"],
+        ["edit:" + k, "Editar cliente", "Pencil"],
+        ...(alerts.includes(c)
+          ? [["review:" + k, "Marcar revisado", "Check"]]
+          : []),
+      ]);
+      break;
+    case "detail":
+      detail(c);
+      break;
+    case "edit":
+      edit(c);
+      break;
+    case "new":
+      newDebt(c);
+      break;
+    case "pay":
+      payment(pending.filter((d) => d.id == k));
+      break;
+    case "collect":
+      payment(c.docs);
+      break;
+    case "reverse":
+      modal(
+        "Anular pago",
+        "<p>El importe volverá al saldo pendiente del documento. La anulación quedará en el historial.</p>",
+        "Anular pago",
+        () => mutate("reverse", { id: k }, "Pago anulado"),
+      );
+      break;
+    case "review":
+      await mutate("review", { codes: [c.code] }, "Revisión registrada");
+      break;
+    case "allReviewed":
+      modal(
+        "Revisar todos los avisos",
+        "<p>Se registrará hoy la revisión de los " +
+          alerts.length +
+          " clientes pendientes, incluidos los que no estén visibles.</p>",
+        "Confirmar",
+        () =>
+          mutate(
+            "review",
+            { codes: alerts.map((c) => c.code) },
+            "Avisos revisados",
+          ),
+      );
+      break;
+    case "period":
+      noticeSetup();
+      break;
+    case "keepDemo":
+      k === "pdf" ? choosePDF(true) : newDebt(null, true);
+      break;
+    case "pdf":
+      choosePDF();
+      break;
+    case "download":
+      modal(
+        "Exportar CSV",
+        "<p>El CSV contiene datos de clientes y no está cifrado. Guárdalo en un lugar privado. Para un archivo protegido, elige «Guardar copia» en el menú.</p>",
+        "Exportar CSV",
+        () => {
+          download();
+          dlg.close();
+        },
+      );
+      break;
+    case "filters":
+      filterModal();
+      break;
+    case "clear":
+      filters[k] = "";
+      page = 1;
+      list();
+      break;
+    case "reset":
+      dlg.close();
+      reset();
+      render();
+      break;
+    case "sort":
+      pop(el, [
+        ...(view === "history"
+          ? ["time", "amount", "name"]
+          : [
+              "score",
+              "amount",
+              "age",
+              "name",
+              "count",
+              ...(view === "alerts" ? ["next"] : []),
+            ]
+        ).map((key) => [
+          "order:" + key,
+          sortLabels[key],
+          key === order ? (desc ? "ArrowDown" : "ArrowUp") : "ArrowUpDown",
+        ]),
+        [],
+        ["help", "Cómo se prioriza", "Info"],
+      ]);
+      break;
+    case "order":
+      desc = order === k ? !desc : k !== "name" && k !== "next";
+      order = k;
+      page = 1;
+      list();
+      break;
+    case "prev":
+    case "next":
+      page += a === "next" ? 1 : -1;
+      list();
+      $(".panel").scrollIntoView({ block: "start" });
+      break;
+    case "close":
+      dlg.close();
+      break;
+  }
+}
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]");
+  menu.hidden = true;
+  if (el && !busy) action(el).catch(fail);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") menu.hidden = true;
+});
+window.addEventListener("resize", () => (menu.hidden = true));
+window.addEventListener("scroll", () => {
+  if (innerWidth > 740) menu.hidden = true;
+});
+dlg.oncancel = (e) => {
+  if (busy) e.preventDefault();
+};
+const poll = setInterval(async () => {
+  if (
+    !sessionKey ||
+    dlg.open ||
+    !menu.hidden ||
+    busy ||
+    document.activeElement?.id === "search"
+  )
+    return;
+  try {
+    await refresh();
+    notify();
+  } catch (e) {
+    fail(e);
+  }
+}, 60000);
