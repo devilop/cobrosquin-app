@@ -134,12 +134,18 @@ async function openVault(password, create) {
         demo: await readRecord("demo"),
         real: (await readRecord("real")) || emptyBook(),
       };
-  if (
-    !existing ||
-    books.demo ||
-    books.real.docs.some((doc) => doc.source === "Ejemplo")
-  ) {
+  const removedExamples = [books.demo, books.real, books.previous].reduce(
+    (total, book) =>
+      total +
+      (book?.docs.filter((doc) => doc.source === "Ejemplo").length || 0),
+    0,
+  );
+  if (!existing || books.demo || removedExamples) {
     books.real = withoutExamples(books.real);
+    if (books.previous) {
+      books.previous = withoutExamples(books.previous);
+      if (!books.previous.docs.length) delete books.previous;
+    }
     if (books.demo) {
       const previous = withoutExamples(books.demo);
       if (previous.docs.length) {
@@ -158,6 +164,7 @@ async function openVault(password, create) {
       ? "previous"
       : "real";
   sessionKey = key;
+  return removedExamples;
 }
 async function unpackBackup(record, password) {
   if (record?.format !== BACKUP) return checkBook(record); // v1 unencrypted copies

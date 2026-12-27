@@ -115,13 +115,17 @@ async function startLogin() {
           "Las contraseñas no coinciden.",
         );
       }
-      await openVault(password, first);
+      const removedExamples = await openVault(password, first);
       lastActivity = Date.now();
       await refresh();
       form.reset();
       $("#login").remove();
       document.body.classList.remove("locked");
       if (mode === "real" || localStorage["desktop" + mode] === "on") notify();
+      if (removedExamples)
+        toast(
+          "Se han retirado los documentos de ejemplo. Tus cobros se conservan.",
+        );
     } catch (err) {
       error.textContent = err.message;
       error.hidden = false;

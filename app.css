@@ -1628,6 +1628,11 @@ header {
 .loginBrand span {
   color: var(--blue);
 }
+.versionLabel {
+  margin-top: 12px;
+  text-align: center;
+  color: #64748b;
+}
 .loginPanel h1 {
   font-size: 1.52rem;
   letter-spacing: -0.04em;
