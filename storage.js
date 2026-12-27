@@ -25,6 +25,13 @@ function validDate(v) {
 const isAmount = (n) => Number.isSafeInteger(n) && n > 0 && n <= 1e12;
 const isID = (n) => Number.isSafeInteger(n) && n > 0;
 const isPeriod = (n) => [1, 3, 7, 14, 30].includes(n);
+function cleanAlias(value = "") {
+  requireValid(
+    typeof value === "string" && value.length <= 40,
+    "Usa un alias de hasta 40 caracteres.",
+  );
+  return value.trim().replace(/\s+/gu, " ");
+}
 const emptyBook = () => ({
   version: 1,
   period: 7,
@@ -47,6 +54,7 @@ function checkBook(book) {
   const strings = (o, ...keys) =>
     keys.every((k) => typeof o[k] === "string" && o[k].length < 5000);
   for (const c of clients) {
+    if (c.alias !== undefined) c.alias = cleanAlias(c.alias);
     requireValid(
       strings(c, "code", "name", "phone", "notes") &&
         c.name.trim() &&
@@ -105,12 +113,32 @@ function stateOf(book) {
     c.next = c.reviewed ? shift(c.reviewed, c.period || d.period) : d.today;
   return d;
 }
+// Only generated documents from older versions carry the "Ejemplo" source.
+// Never identify an example by the client name, code or invoice number.
+function withoutExamples(book) {
+  const b = checkBook(book);
+  const samples = b.docs.filter((doc) => doc.source === "Ejemplo");
+  if (!samples.length) return b;
+  const removed = new Set(samples.map((doc) => doc.id));
+  const sampleClients = new Set(samples.map((doc) => doc.code));
+  const docs = b.docs.filter((doc) => !removed.has(doc.id));
+  const keep = new Set(docs.map((doc) => doc.code));
+  return checkBook({
+    ...b,
+    docs,
+    payments: b.payments.filter((payment) => !removed.has(payment.doc)),
+    clients: b.clients.filter(
+      (c) => !sampleClients.has(c.code) || keep.has(c.code),
+    ),
+  });
+}
 function appendDoc(b, r, source) {
   let c = b.clients.find((v) => v.code === r.code);
   if (!c) {
     c = {
       code: r.code,
       name: r.name.trim(),
+      alias: cleanAlias(r.alias),
       phone: r.phone.trim(),
       notes: "",
       period: null,
@@ -132,13 +160,13 @@ function appendDoc(b, r, source) {
     source,
   });
 }
-function importDocs(b, rows) {
+function importDocs(b, rows, aliasChanges = []) {
   const old = stateOf(b);
   const key = (r) =>
     JSON.stringify([r.code, r.ref.toUpperCase(), r.series, r.part]);
   const byKey = new Map(old.docs.map((r) => [key(r), r])),
     names = new Map(old.clients.map((c) => [c.code, c.name]));
-  return rows.map((r) => {
+  const results = rows.map((r) => {
     const same =
       byKey.get(key(r)) || byKey.get(key({ ...r, series: "", part: "1" }));
     let status = "Nuevo";
@@ -161,6 +189,18 @@ function importDocs(b, rows) {
     }
     return { ...r, status };
   });
+  const clients = new Map(b.clients.map((c) => [c.code, c]));
+  for (const entry of aliasChanges) {
+    const client = clients.get(entry.code);
+    requireValid(
+      client &&
+        client.name.toUpperCase() === entry.name.toUpperCase() &&
+        (client.alias || "") === entry.alias,
+      "El cliente ha cambiado. Vuelve a revisar la importación.",
+    );
+    client.alias = cleanAlias(entry.value);
+  }
+  return results;
 }
 function applyAction(b, action, p) {
   const client = b.clients.find((c) => c.code === p.code),
@@ -218,6 +258,7 @@ function applyAction(b, action, p) {
     case "edit":
       Object.assign(client, {
         name: p.name.trim(),
+        alias: cleanAlias(p.alias),
         phone: p.phone.trim(),
         notes: p.notes.trim(),
         period: p.period,
@@ -226,47 +267,6 @@ function applyAction(b, action, p) {
     default:
       throw Error("Acción no válida.");
   }
-}
-function demoBook() {
-  const b = emptyBook();
-  const customers = [
-    ["Alba Distribuciones", 482, 3, 184025],
-    ["Talleres Navarro", 385, 2, 92870],
-    ["Clínica del Mar", 244, 4, 126450],
-    ["Ríos y Asociados", 115, 2, 74000],
-    ["Comercial Vega", 138, 1, 53255],
-    ["Estudio Norte", 94, 3, 46000],
-    ["Luna Textil", 83, 2, 31420],
-    ["Hotel Sierra", 48, 2, 28000],
-    ["Café Azahar", 30, 1, 11250],
-    ["Transportes Mesa", 18, 2, 20500],
-    ["Mercado Olivo", 12, 2, 8600],
-    ["Grupo Alameda", -10, 1, 15550],
-  ];
-  customers.forEach(([name, age, n, total], i) => {
-    let left = total;
-    for (let j = 0; j < n; j++) {
-      const due = shift(isoDay(), -age + 9 * j),
-        amount = Math.floor(left / (n - j));
-      left -= amount;
-      appendDoc(
-        b,
-        {
-          name,
-          phone: "",
-          code: String(10120 + 17 * i),
-          ref: "FAC-" + (1200 + b.docs.length),
-          series: "F",
-          part: "1",
-          amount,
-          due,
-          issued: shift(due, -30),
-        },
-        "Ejemplo",
-      );
-    }
-  });
-  return b;
 }
 function parseDateES(text) {
   let [d, m, y] = text.split("/");

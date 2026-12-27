@@ -128,17 +128,35 @@ async function openVault(password, create) {
   );
   const salt = existing?.salt || random64(16);
   const key = await passwordKey(password, salt);
-  if (existing) {
-    await unseal(key, existing, VAULT);
-  } else {
-    const books = {
-      demo: checkBook((await readRecord("demo")) || demoBook()),
-      real: checkBook((await readRecord("real")) || emptyBook()),
-    };
+  const books = existing
+    ? await unseal(key, existing, VAULT)
+    : {
+        demo: await readRecord("demo"),
+        real: (await readRecord("real")) || emptyBook(),
+      };
+  if (
+    !existing ||
+    books.demo ||
+    books.real.docs.some((doc) => doc.source === "Ejemplo")
+  ) {
+    books.real = withoutExamples(books.real);
+    if (books.demo) {
+      const previous = withoutExamples(books.demo);
+      if (previous.docs.length) {
+        if (books.real.docs.length || books.real.clients.length)
+          books.previous = previous;
+        else books.real = previous;
+      }
+      delete books.demo;
+    }
     const record = await seal(key, salt, books, VAULT);
     await unseal(key, record, VAULT);
-    await commitRecord(undefined, record);
+    await commitRecord(existing, record);
   }
+  mode =
+    books.previous && globalThis.localStorage?.cqMode === "previous"
+      ? "previous"
+      : "real";
   sessionKey = key;
 }
 async function unpackBackup(record, password) {
@@ -146,7 +164,7 @@ async function unpackBackup(record, password) {
   const key = password ? await passwordKey(password, record.salt) : sessionKey;
   return checkBook(await unseal(key, record, BACKUP));
 }
-async function request(action, p = {}) {
+async function request(action, p = {}, aliasChanges = []) {
   const key = sessionKey,
     selected = mode;
   requireValid(key, "Desbloquea la cartera para continuar.");
@@ -156,9 +174,9 @@ async function request(action, p = {}) {
   let b = books[selected],
     result;
   if (action === "backup") return seal(key, source.salt, b, BACKUP);
-  if (action === "restore") b = checkBook(p);
+  if (action === "restore") b = withoutExamples(p);
   else if (action === "preview" || action === "import")
-    result = { rows: importDocs(b, p) };
+    result = { rows: importDocs(b, p, aliasChanges) };
   else if (action !== "state") applyAction(b, action, p);
   if (action !== "state" && action !== "preview") {
     books[selected] = checkBook(b);
@@ -167,5 +185,5 @@ async function request(action, p = {}) {
     await commitRecord(source, record);
   }
   requireValid(key === sessionKey, "La sesión está bloqueada.");
-  return result ?? stateOf(b);
+  return result ?? { ...stateOf(b), hasPrevious: !!books.previous };
 }

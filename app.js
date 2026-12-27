@@ -75,14 +75,15 @@ const labels = [
   "Más de 365 días",
 ];
 const bucket = (n) => (n <= 60 ? 0 : n <= 180 ? 1 : n <= 365 ? 2 : 3);
-const portfolio = () => (mode === "demo" ? "Cartera de prueba" : "Mi cartera");
+const portfolio = () =>
+  mode === "previous" ? "Cartera anterior" : "Mi cartera";
 const titles = {
   home: "Cartera de cobros",
   clients: "Clientes",
   history: "Historial",
   alerts: "Avisos de cobro",
 };
-let mode = localStorage.cqMode === "real" ? "real" : "demo",
+let mode = "real",
   view = "home",
   data,
   customers = [],
@@ -132,7 +133,7 @@ function prepare(d) {
     const item = {
       ...c,
       i,
-      name: pretty(c.name),
+      name: c.alias || pretty(c.name),
       original: c.name,
       docs: [],
       all: [],
@@ -194,7 +195,9 @@ function prepare(d) {
         : 60 * Math.min(c.age / 365, 1) + 40 * Math.min(c.amount / 100000, 1);
     c.rank = c.score >= 60 ? "Alta" : c.score >= 25 ? "Media" : "Baja";
     c.search = norm(
-      [c.name, c.code, c.phone, ...c.all.map((r) => r.ref)].join(" "),
+      [c.name, c.original, c.code, c.phone, ...c.all.map((r) => r.ref)].join(
+        " ",
+      ),
     );
   }
   active = customers.filter((c) => c.amount);
@@ -247,7 +250,7 @@ function render() {
         icon("ChevronDown", 16),
       "",
       "userMenu",
-      "Cambiar cartera y ajustes",
+      "Perfil y ajustes",
     ) +
     "</div>";
   let actions =
@@ -456,7 +459,9 @@ function clientCell(c) {
     esc(initials) +
     "</span><div><b>" +
     esc(c.name) +
-    "</b><small>N.º " +
+    "</b><small>" +
+    (c.alias ? esc(pretty(c.original)) + " · " : "") +
+    "N.º " +
     esc(c.code) +
     "</small></div></div>"
   );
@@ -750,8 +755,7 @@ async function mutate(action, p, message, stay = false) {
   toast(message);
   if (stay) detail(customers.find((c) => c.code === stay));
 }
-function newDebt(c, skip = false) {
-  if (mode === "demo" && !c && !skip) return switchPrompt("new");
+function newDebt(c) {
   modal(
     "Nuevo cobro",
     "<p>Registra un importe pendiente en <b>" +
@@ -772,6 +776,12 @@ function newDebt(c, skip = false) {
         "Nombre fiscal",
         "",
         'required maxlength="120" placeholder="Nombre o razón social"',
+      ) +
+      field(
+        "alias",
+        "Alias del cliente (opcional)",
+        "",
+        'maxlength="40" placeholder="Nombre corto"',
       ) +
       '<div class="pair">' +
       field(
@@ -827,6 +837,12 @@ function edit(c) {
   modal(
     "Editar cliente",
     field("name", "Nombre fiscal", c.original, 'required maxlength="120"') +
+      field(
+        "alias",
+        "Alias del cliente (opcional)",
+        c.alias || "",
+        'maxlength="40" placeholder="Nombre corto"',
+      ) +
       field("phone", "Teléfono", c.phone, 'maxlength="60"') +
       select(
         "period",
@@ -984,23 +1000,7 @@ function payment(docs) {
   };
   sel.onchange();
 }
-function switchPrompt(which) {
-  modal(
-    "Elegir cartera",
-    "<p>Ahora estás en la cartera de prueba con datos ficticios. Elige <b>Mi cartera</b> para trabajar sin ejemplos.</p><p>Los datos se guardan solo en este navegador. Puedes descargar una copia desde el menú de Joaquín.</p>" +
-      btn("keepDemo:" + which, "Continuar en la prueba"),
-    "Usar Mi cartera",
-    async () => {
-      mode = "real";
-      localStorage.cqMode = mode;
-      await refresh();
-      navigate("home");
-      which === "pdf" ? choosePDF() : newDebt();
-    },
-  );
-}
-function choosePDF(skip = false) {
-  if (mode === "demo" && !skip) return switchPrompt("pdf");
+function choosePDF() {
   modal(
     "Importar PDF",
     "<p>Selecciona un listado <b>CARTERA COBROS</b> con texto. Se revisarán los subtotales y el total antes de guardar en <b>" +
@@ -1032,6 +1032,38 @@ async function preview(file) {
     const { rows } = await request("preview", file);
     if (!dlg.open || !drop.isConnected) return;
     const added = rows.filter((r) => r.status === "Nuevo");
+    const clientsByCode = new Map(customers.map((c) => [c.code, c]));
+    const aliasClients = [...new Map(rows.map((r) => [r.code, r])).values()]
+      .filter(
+        (r) =>
+          !clientsByCode.has(r.code) ||
+          clientsByCode.get(r.code).original.toUpperCase() ===
+            r.name.toUpperCase(),
+      )
+      .map((r) => ({
+        code: r.code,
+        name: r.name,
+        alias: clientsByCode.get(r.code)?.alias || "",
+      }));
+    const aliasFields = aliasClients.length
+      ? '<details class="aliasList"><summary>' +
+        icon("Pencil", 16) +
+        "Alias por cliente (opcional)" +
+        icon("ChevronDown", 16) +
+        "</summary>" +
+        "<p>Un alias para todos los documentos del cliente. El nombre fiscal se conserva.</p>" +
+        aliasClients
+          .map((c, i) =>
+            field(
+              "alias" + i,
+              esc(pretty(c.name)) + " · " + esc(c.code),
+              c.alias,
+              'maxlength="40" placeholder="Nombre corto"',
+            ),
+          )
+          .join("") +
+        "</details>"
+      : "";
     modal(
       "Revisar importación",
       "<p>" +
@@ -1052,6 +1084,7 @@ async function preview(file) {
         "</b>. Se omiten " +
         (rows.length - added.length) +
         " documentos existentes o con diferencias. Se conservan los pagos y saldos locales.</p>" +
+        aliasFields +
         '<div class="scroll"><table class="preview"><thead><tr><th>Cliente / Doc.</th><th>Vencimiento</th><th>Importe</th><th>Estado</th></tr></thead><tbody>' +
         rows
           .map(
@@ -1070,29 +1103,38 @@ async function preview(file) {
           )
           .join("") +
         "</tbody></table></div>",
-      added.length ? "Importar " + added.length + " documentos" : "Cerrar",
-      async () => {
-        if (!added.length) {
+      added.length
+        ? "Importar " + added.length + " documentos"
+        : aliasClients.length
+          ? "Guardar alias"
+          : "Cerrar",
+      async (values) => {
+        const changes = aliasClients
+          .map((c, i) => ({ ...c, value: cleanAlias(values["alias" + i]) }))
+          .filter((c) => c.alias !== c.value);
+        if (!added.length && !changes.length) {
           dlg.close();
           return;
         }
-        const res = await request("import", file);
+        const res = await request("import", file, changes);
         dlg.close();
         await refresh();
         navigate("home");
         toast(
-          plural(
-            res.rows.filter((r) => r.status === "Nuevo").length,
-            "documento importado",
-            "documentos importados",
-          ),
+          !added.length
+            ? "Alias actualizados"
+            : plural(
+                res.rows.filter((r) => r.status === "Nuevo").length,
+                "documento importado",
+                "documentos importados",
+              ),
         );
       },
       true,
     );
   } catch (e) {
     if (dlg.open && drop.isConnected) {
-      choosePDF(true);
+      choosePDF();
       fail(e);
     }
   }
@@ -1202,7 +1244,8 @@ function download() {
     history
       ? [
           r.c.code,
-          r.c.name,
+          r.c.original,
+          r.c.alias || "",
           r.kind,
           r.doc.ref,
           short(r.date),
@@ -1211,7 +1254,8 @@ function download() {
         ]
       : [
           r.code,
-          r.name,
+          r.original,
+          r.alias || "",
           r.phone,
           r.count,
           r.due ? short(r.due) : "",
@@ -1225,6 +1269,7 @@ function download() {
       ? [
           "Código",
           "Cliente",
+          "Alias",
           "Movimiento",
           "Documento",
           "Fecha",
@@ -1234,6 +1279,7 @@ function download() {
       : [
           "Código",
           "Cliente",
+          "Alias",
           "Teléfono",
           "Documentos",
           "Vencimiento",
@@ -1288,11 +1334,17 @@ async function action(el) {
         ...(!isAppWindow()
           ? [["install", "Instalar app", "Download"], []]
           : []),
-        [
-          "switch",
-          mode === "demo" ? "Ir a Mi cartera" : "Ir a Cartera de prueba",
-          "Database",
-        ],
+        ...(data.hasPrevious
+          ? [
+              [
+                "switch",
+                mode === "previous"
+                  ? "Ir a Mi cartera"
+                  : "Ir a cartera anterior",
+                "Database",
+              ],
+            ]
+          : []),
         ["period", "Configurar avisos", "Settings"],
         ["help", "Cómo se prioriza", "Info"],
         [],
@@ -1304,7 +1356,7 @@ async function action(el) {
       break;
     case "switch": {
       const prev = mode;
-      mode = mode === "demo" ? "real" : "demo";
+      mode = mode === "previous" ? "real" : "previous";
       try {
         const d = await request("state");
         localStorage.cqMode = mode;
@@ -1425,9 +1477,6 @@ async function action(el) {
       break;
     case "period":
       noticeSetup();
-      break;
-    case "keepDemo":
-      k === "pdf" ? choosePDF(true) : newDebt(null, true);
       break;
     case "pdf":
       choosePDF();

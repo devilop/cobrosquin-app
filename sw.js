@@ -1,6 +1,6 @@
 // Cache only public, static files. PDF inputs and ledger data never enter this cache.
 const prefix = "cobrosquin-shell-";
-const version = prefix + "2.0.0";
+const version = prefix + "2.1.0";
 const assets = [
   "./",
   "./index.html",

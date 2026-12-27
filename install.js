@@ -29,7 +29,7 @@ function explainInstallation() {
       (installPrompt ? "" : "hidden") +
       ">Instalar ahora</button>" +
       (apple ? ios + android : android + ios) +
-      '<p class="safety">Si ya tienes datos, guarda una copia antes. Si al abrir el icono aparece una cartera vacía, usa «Restaurar copia» en el menú de Joaquín.</p>',
+      '<p class="safety">Si ya tienes datos, guarda una copia antes. Si al abrir el icono aparece una cartera vacía, usa «Restaurar copia» en el menú de perfil.</p>',
   );
 }
 async function promptInstall() {

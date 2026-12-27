@@ -1749,3 +1749,49 @@ header {
     margin-top: 10px;
   }
 }
+.aliasList {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 0 13px;
+}
+.aliasList summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-height: 48px;
+  color: var(--blue);
+  font-size: 0.9rem;
+  font-weight: 600;
+  list-style: none;
+}
+.aliasList summary::-webkit-details-marker {
+  display: none;
+}
+.aliasList summary svg:last-child {
+  margin-left: auto;
+}
+.aliasList[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.aliasList label {
+  margin: 13px 0;
+  overflow-wrap: anywhere;
+}
+.person > div {
+  min-width: 0;
+}
+.person small {
+  max-width: clamp(180px, 20vw, 290px);
+}
+@media (max-width: 740px) {
+  .person small {
+    max-width: none;
+  }
+  .aliasList {
+    padding: 0 9px;
+  }
+  .aliasList summary {
+    font-size: 0.85rem;
+  }
+}
