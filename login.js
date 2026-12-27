@@ -51,10 +51,21 @@ async function startLogin() {
   localStorage.removeItem("lastreal");
   if (!window.isSecureContext || !crypto.subtle)
     throw Error("Abre CobrosQuin con HTTPS en un navegador actualizado.");
-  const first = !(await readRecord("vault"));
+  const localVault = await readRecord("vault");
+  const first = !localVault;
   const migrating =
     first && !!((await readRecord("real")) || (await readRecord("demo")));
-  const prompt = first ? "Crea tu contraseña" : "Iniciar sesión";
+  const requested =
+    new URL(location.href).searchParams.get("inicio") === "limpio";
+  const startEmpty =
+    requested && !localVault?.startedEmpty && (!first || migrating);
+  if (requested && !startEmpty)
+    history.replaceState(null, "", location.pathname);
+  const prompt = startEmpty
+    ? "Empezar de cero"
+    : first
+      ? "Crea tu contraseña"
+      : "Iniciar sesión";
   const install = $(".installLink");
   install.innerHTML = icon("Smartphone", 19) + "Instalar app";
   install.hidden = isAppWindow();
@@ -62,11 +73,13 @@ async function startLogin() {
     "<h1>" +
     prompt +
     "</h1><p>" +
-    (first
-      ? migrating
-        ? "Tus carteras actuales se cifrarán al crear la contraseña."
-        : "Protege tus cobros en este dispositivo. Solo tú puedes abrirlos con tu contraseña."
-      : "Introduce tu contraseña para abrir la cartera de este dispositivo.") +
+    (startEmpty
+      ? "Se borrarán todos los clientes, documentos, pagos y avisos de este dispositivo, incluida la cartera anterior. La contraseña se conservará. Esta acción no se puede deshacer."
+      : first
+        ? migrating
+          ? "Tus carteras actuales se cifrarán al crear la contraseña."
+          : "Protege tus cobros en este dispositivo. Solo tú puedes abrirlos con tu contraseña."
+        : "Introduce tu contraseña para abrir la cartera de este dispositivo.") +
     "</p>" +
     '<form id="loginForm" method="post"><label>Usuario<input autocomplete="username" value="admin" readonly name="username"></label>' +
     '<label>Contraseña<span class="secret"><input id="pass" type="password" name="password" autocomplete="' +
@@ -81,14 +94,24 @@ async function startLogin() {
       : "") +
     '<div id="loginError" role="alert" hidden></div><button type="submit" class="primary">' +
     icon("LockKeyhole", 18) +
-    (first ? "Crear contraseña y entrar" : "Entrar") +
-    "</button></form>" +
+    (startEmpty
+      ? "Reiniciar y entrar"
+      : first
+        ? "Crear contraseña y entrar"
+        : "Entrar") +
+    "</button>" +
+    (startEmpty
+      ? '<button type="button" id="cancelReset">Volver sin borrar</button>'
+      : "") +
+    "</form>" +
     '<p class="loginHint">' +
     (first
       ? "Sin recuperación por correo. Guarda la contraseña en un lugar seguro."
       : "Tu sesión se bloquea tras 10 minutos de inactividad.") +
     "</p>";
   const form = $("#loginForm");
+  if (startEmpty)
+    $("#cancelReset").onclick = () => location.replace(location.pathname);
   $("#reveal").onclick = () => {
     const visible = $("#pass").type === "password";
     for (const field of [$("#pass"), form.elements.repeat].filter(Boolean))
@@ -115,14 +138,31 @@ async function startLogin() {
           "Las contraseñas no coinciden.",
         );
       }
-      const removedExamples = await openVault(password, first);
+      const removedExamples = await openVault(password, first, startEmpty);
+      if (requested) history.replaceState(null, "", location.pathname);
+      if (removedExamples === "reset") {
+        lockChannel?.postMessage("lock");
+        for (const key of [
+          "cqMode",
+          "noticeDate-real",
+          "noticeDate-demo",
+          "noticeDate-previous",
+          "desktopreal",
+          "desktopdemo",
+          "desktopprevious",
+        ])
+          localStorage.removeItem(key);
+        sessionStorage.removeItem("cqGraph");
+      }
       lastActivity = Date.now();
       await refresh();
       form.reset();
       $("#login").remove();
       document.body.classList.remove("locked");
       if (mode === "real" || localStorage["desktop" + mode] === "on") notify();
-      if (removedExamples)
+      if (removedExamples === "reset")
+        toast("Cartera vacía. Ya puedes importar tu primer PDF.");
+      else if (removedExamples)
         toast(
           "Se han retirado los documentos de ejemplo. Tus cobros se conservan.",
         );

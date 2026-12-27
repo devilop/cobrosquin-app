@@ -1320,6 +1320,9 @@ async function action(el) {
     return;
   }
   switch (a) {
+    case "startEmpty":
+      location.replace("./?inicio=limpio");
+      break;
     case "lock":
       lockApp();
       break;
@@ -1350,6 +1353,9 @@ async function action(el) {
         [],
         ["backup", "Guardar copia", "Download"],
         ["restore", "Restaurar copia", "Upload"],
+        ...(data.canStartEmpty
+          ? [["startEmpty", "Empezar de cero", "RotateCcw"]]
+          : []),
         [],
         ["lock", "Bloquear sesión", "LockKeyhole"],
       ]);

@@ -120,7 +120,7 @@ async function commitRecord(previous, record) {
     };
   });
 }
-async function openVault(password, create) {
+async function openVault(password, create, startEmpty = false) {
   const existing = await readRecord("vault");
   requireValid(
     !!existing !== create,
@@ -128,19 +128,23 @@ async function openVault(password, create) {
   );
   const salt = existing?.salt || random64(16);
   const key = await passwordKey(password, salt);
-  const books = existing
+  let books = existing
     ? await unseal(key, existing, VAULT)
     : {
         demo: await readRecord("demo"),
         real: (await readRecord("real")) || emptyBook(),
       };
+  // The protected marker and the clean ledger are saved in one transaction.
+  // Reopening an old link cannot clear the user's first import.
+  const reset = startEmpty && !books.startedEmpty;
+  if (reset) books = { real: emptyBook(), startedEmpty: true };
   const removedExamples = [books.demo, books.real, books.previous].reduce(
     (total, book) =>
       total +
       (book?.docs.filter((doc) => doc.source === "Ejemplo").length || 0),
     0,
   );
-  if (!existing || books.demo || removedExamples) {
+  if (!existing || books.demo || removedExamples || reset) {
     books.real = withoutExamples(books.real);
     if (books.previous) {
       books.previous = withoutExamples(books.previous);
@@ -155,7 +159,14 @@ async function openVault(password, create) {
       }
       delete books.demo;
     }
+    if (
+      !books.previous &&
+      !books.real.clients.length &&
+      !books.real.docs.length
+    )
+      books.startedEmpty = true;
     const record = await seal(key, salt, books, VAULT);
+    record.startedEmpty = !!books.startedEmpty;
     await unseal(key, record, VAULT);
     await commitRecord(existing, record);
   }
@@ -164,7 +175,7 @@ async function openVault(password, create) {
       ? "previous"
       : "real";
   sessionKey = key;
-  return removedExamples;
+  return reset ? "reset" : removedExamples;
 }
 async function unpackBackup(record, password) {
   if (record?.format !== BACKUP) return checkBook(record); // v1 unencrypted copies
@@ -188,9 +199,16 @@ async function request(action, p = {}, aliasChanges = []) {
   if (action !== "state" && action !== "preview") {
     books[selected] = checkBook(b);
     const record = await seal(key, source.salt, books, VAULT);
+    record.startedEmpty = !!books.startedEmpty;
     requireValid(key === sessionKey, "La sesión está bloqueada.");
     await commitRecord(source, record);
   }
   requireValid(key === sessionKey, "La sesión está bloqueada.");
-  return result ?? { ...stateOf(b), hasPrevious: !!books.previous };
+  return (
+    result ?? {
+      ...stateOf(b),
+      hasPrevious: !!books.previous,
+      canStartEmpty: !books.startedEmpty,
+    }
+  );
 }
