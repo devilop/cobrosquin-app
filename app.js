@@ -1,4 +1,15 @@
 "use strict";
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  const choice = localStorage.cqTheme || "auto";
+  document.documentElement.dataset.theme = (
+    choice === "auto" ? systemDark.matches : choice === "dark"
+  )
+    ? "dark"
+    : "light";
+}
+applyTheme();
+systemDark.addEventListener?.("change", applyTheme);
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)];
 const dlg = $("#dialog"),
@@ -102,7 +113,7 @@ let filters,
   lastToast,
   busy = false;
 function reset() {
-  filters = { search: "", rank: "", age: "", status: "", min: "" };
+  filters = { search: "", rank: "", age: "", status: "", min: "", risk: "" };
   order = view === "history" ? "time" : view === "clients" ? "name" : "score";
   desc = order !== "name";
   page = 1;
@@ -207,7 +218,7 @@ function prepare(d) {
     );
   }
   active = customers.filter((c) => c.amount);
-  alerts = active.filter((c) => c.age >= 0 && c.next <= data.today);
+  alerts = active.filter((c) => c.notice <= data.today);
 }
 async function refresh() {
   const d = await request("state");
@@ -224,7 +235,15 @@ function navigate(v) {
 function render() {
   document.title = "CobrosQuin · " + titles[view];
   $("#top").innerHTML =
-    '<button data-act="home" class="brand"><img src="./logo.svg" width="34" alt="">Cobros<span>Quin</span></button><nav>' +
+    '<button data-act="home" class="brand"><img src="' +
+    esc(data.company?.logo || "./logo.svg") +
+    '" width="34" alt="" ' +
+    (data.company?.logo ? 'class="companyLogo"' : "") +
+    ">" +
+    (data.company?.name
+      ? "<strong>" + esc(data.company.name) + "</strong>"
+      : "Cobros<span>Quin</span>") +
+    "</button><nav>" +
     [
       ["home", "Cartera", "Wallet"],
       ["clients", "Clientes", "Users"],
@@ -286,7 +305,13 @@ function render() {
         icon("BellRing", 20) +
         "<div><b>" +
         plural(alerts.length, "cliente por revisar", "clientes por revisar") +
-        "</b><br>Se avisa desde el vencimiento y de nuevo tras cada revisión. Frecuencia general: " +
+        "</b><br>" +
+        plural(
+          alerts.filter((c) => c.promise?.remind <= data.today).length,
+          "promesa por revisar",
+          "promesas por revisar",
+        ) +
+        ". Avisos de deuda desde el vencimiento. Frecuencia general de la deuda · " +
         periods[data.period].toLowerCase() +
         ".</div></div>"
       : "") +
@@ -318,7 +343,9 @@ function render() {
     (view !== "history"
       ? btn("download", "", "Download", "square", "Exportar CSV", 18)
       : "") +
-    '</div></div><div id="chips"></div><div id="list"></div></section>';
+    "</div></div>" +
+    (view !== "history" ? '<div id="riskBar"></div>' : "") +
+    '<div id="chips"></div><div id="list"></div></section>';
   if (view === "home") summary();
   $("#search").oninput = (e) => {
     filters.search = e.target.value;
@@ -407,7 +434,7 @@ const sortLabels = {
   amount: "Importe",
   score: "Prioridad",
   time: "Fecha",
-  next: "Próximo aviso",
+  notice: "Próximo aviso",
 };
 function filtered() {
   const q = norm(filters.search.trim());
@@ -423,22 +450,33 @@ function filtered() {
         ).includes(q);
       return (
         r.search.includes(q) &&
+        (!filters.risk || r.risk === filters.risk) &&
         (!filters.rank || (r.rank === filters.rank && r.count)) &&
         (!filters.age || (r.count && String(bucket(r.age)) === filters.age)) &&
         (!filters.min || r.amount >= Number(filters.min) * 100) &&
         (!filters.status ||
-          (filters.status === "Vencida"
-            ? r.age > 0
-            : filters.status === "Al día"
-              ? !r.count
-              : filters.status === "Por revisar"
-                ? alerts.includes(r)
-                : r.age <= 0 && r.count))
+          (filters.status === "Con promesa"
+            ? !!r.promise
+            : filters.status === "Promesa vencida"
+              ? r.promise?.due < data.today
+              : filters.status === "Vencida"
+                ? r.age > 0
+                : filters.status === "Al día"
+                  ? !r.count
+                  : filters.status === "Por revisar"
+                    ? alerts.includes(r)
+                    : r.age <= 0 && r.count))
       );
     })
     .sort((a, b) => {
       if (view === "alerts" && alerts.includes(a) !== alerts.includes(b))
         return alerts.includes(a) ? -1 : 1;
+      if (view === "alerts" && order === "score" && desc) {
+        const byPromise =
+          Number(b.promise?.remind <= data.today) -
+          Number(a.promise?.remind <= data.today);
+        if (byPromise) return byPromise;
+      }
       let x = order === "name" && view === "history" ? a.c.name : a[order],
         y = order === "name" && view === "history" ? b.c.name : b[order];
       return (
@@ -448,6 +486,10 @@ function filtered() {
         b.amount - a.amount
       );
     });
+}
+const riskLevels = ["Alto", "Medio", "Bajo"];
+function riskDot(risk) {
+  return '<i class="riskDot ' + risk + '" aria-hidden="true"></i>';
 }
 function clientCell(c) {
   const initials = c.name
@@ -461,18 +503,44 @@ function clientCell(c) {
     (c.i % 6) +
     '">' +
     esc(initials) +
-    "</span><div><b>" +
+    '<span role="img" aria-label="Riesgo ' +
+    c.risk.toLowerCase() +
+    '" title="' +
+    esc(c.riskReason) +
+    '">' +
+    riskDot(c.risk) +
+    "</span></span><div><b>" +
     esc(c.name) +
     "</b><small>" +
     (c.alias ? esc(pretty(c.original)) + " · " : "") +
     "N.º " +
     esc(c.code) +
-    "</small></div></div>"
+    "</small>" +
+    (c.promise && view !== "history"
+      ? '<small class="promiseLine' +
+        (c.promise.due < data.today ? " late" : "") +
+        '">' +
+        (c.promise.due < data.today
+          ? "Promesa vencida"
+          : c.promise.due === data.today
+            ? "Promesa hoy"
+            : "Promesa") +
+        " · " +
+        short(c.promise.due) +
+        " · " +
+        cash(c.promise.remaining) +
+        "</small>"
+      : "") +
+    "</div></div>"
   );
 }
 const badge = (c) =>
   c.count
-    ? '<span class="badge ' + c.rank + '"><i></i>' + c.rank + "</span>"
+    ? '<span class="badge priority ' +
+      c.rank +
+      '" title="Prioridad de cobro"><i></i>' +
+      c.rank +
+      "</span>"
     : '<span class="badge Baja">Al día</span>';
 const ageText = (c) =>
   !c.due
@@ -499,21 +567,49 @@ function list() {
     : [
         ["Cliente", "name"],
         [all ? "Teléfono" : "Documentos", all ? null : "count"],
-        [av ? "Próximo aviso" : "Vencimiento", av ? "next" : "age"],
+        [av ? "Próximo aviso" : "Vencimiento", av ? "notice" : "age"],
         ["Antigüedad", "age"],
         ["Pendiente", "amount"],
         ["Prioridad", "score"],
         [""],
       ];
   $("#counter").textContent = rows.length;
+  if (!hist) {
+    const source = all ? customers : active;
+    $("#riskBar").innerHTML = source.length
+      ? btn("help", "Riesgo", "Info", "plain", "Cómo se calcula el riesgo") +
+        riskLevels
+          .map(
+            (level) =>
+              '<button type="button" aria-pressed="' +
+              (level === filters.risk) +
+              '" data-act="risk:' +
+              level +
+              '">' +
+              riskDot(level) +
+              level +
+              " <b>" +
+              source.filter((c) => c.risk === level).length +
+              "</b></button>",
+          )
+          .join("")
+      : "";
+  }
   $("#sortText").textContent = sortLabels[order];
   const chips = Object.entries(filters)
     .filter(([k, v]) => v && k !== "search")
     .map(([k, v]) =>
       btn(
         "clear:" + k,
-        esc(k === "age" ? labels[v] : k === "min" ? "Desde " + v + " €" : v) +
-          icon("X", 13),
+        esc(
+          k === "age"
+            ? labels[v]
+            : k === "risk"
+              ? "Riesgo " + v.toLowerCase()
+              : k === "min"
+                ? "Desde " + v + " €"
+                : v,
+        ) + icon("X", 13),
         "",
         "chip",
       ),
@@ -548,7 +644,9 @@ function list() {
       return (
         '<tr data-act="detail:' +
         c.i +
-        '"><td>' +
+        '"' +
+        (!hist && c.count ? ' data-collect="' + c.i + '"' : "") +
+        "><td>" +
         clientCell(c) +
         "</td>" +
         (hist
@@ -582,8 +680,12 @@ function list() {
             "</td><td>" +
             (av
               ? alerts.includes(c)
-                ? '<b class="red">Por revisar</b>'
-                : short(c.next > c.due ? c.next : c.due)
+                ? '<b class="red">' +
+                  (c.promise?.remind <= data.today
+                    ? "Revisar promesa"
+                    : "Por revisar") +
+                  "</b>"
+                : short(c.notice)
               : c.due
                 ? short(c.due)
                 : "—") +
@@ -913,6 +1015,135 @@ function clientNotes(c) {
     "</section>"
   );
 }
+const reminderLabels = {
+  0: "El mismo día",
+  1: "1 día antes",
+  3: "3 días antes",
+  7: "7 días antes",
+};
+const agreementRef = (c) => ({
+  code: c.code,
+  index: c.agreements?.length || 0,
+  previous: c.promise?.remaining || 0,
+});
+function promiseForm(c) {
+  const current = c.promise;
+  modal(
+    current ? "Renegociar promesa" : "Promesa de pago",
+    "<p>" +
+      esc(c.name) +
+      " · Pendiente <b>" +
+      cash(c.amount) +
+      "</b></p>" +
+      (current
+        ? "<p>Esta promesa sustituirá a la anterior. Ya se han registrado " +
+          cash(current.amount - current.remaining) +
+          ". Indica solo el importe que queda por prometer.</p>"
+        : "") +
+      '<div class="pair">' +
+      field(
+        "amount",
+        "Importe prometido (€)",
+        (Math.min(current?.remaining ?? c.amount, c.amount) / 100)
+          .toFixed(2)
+          .replace(".", ","),
+        'inputmode="decimal" required',
+      ) +
+      field(
+        "due",
+        "Fecha prometida",
+        current?.due > data.today ? current.due : data.today,
+        'type="date" min="' + data.today + '" required',
+      ) +
+      "</div>" +
+      select(
+        "lead",
+        "Primer recordatorio",
+        reminderLabels,
+        current?.lead ?? 1,
+      ) +
+      "<p>Se recordará cada día en Avisos hasta cubrir el importe o cancelar la promesa. Se cuentan los pagos del cliente registrados desde hoy, incluidos los confirmados por PDF. Consulta la app para recibir los avisos.</p>",
+    current ? "Sustituir promesa" : "Guardar promesa",
+    async (p) => {
+      await mutate(
+        "promise",
+        {
+          ...agreementRef(c),
+          amount: cents(p.amount),
+          due: p.due,
+          lead: Number(p.lead),
+        },
+        "Promesa guardada",
+        c.code,
+      );
+      if (
+        alerts.some((r) => r.code === c.code && r.promise?.remind <= data.today)
+      )
+        notify(true);
+    },
+  );
+}
+function promiseSection(c) {
+  const p = c.promise;
+  const past = (c.agreements || [])
+    .filter((r) => r !== p)
+    .slice()
+    .reverse();
+  if (!c.count && !past.length) return "";
+  return (
+    '<section class="followLog"><div class="details"><h3>Promesa de pago</h3>' +
+    (c.count
+      ? btn(
+          "promise:" + c.i,
+          p ? "Renegociar" : "Añadir",
+          p ? "Pencil" : "Plus",
+          "compact",
+        )
+      : "") +
+    "</div>" +
+    (p
+      ? '<div class="pledge"><b class="' +
+        (p.due < data.today ? "red" : "") +
+        '">' +
+        p.status +
+        " · " +
+        short(p.due) +
+        "</b>" +
+        "<p>Faltan <b>" +
+        cash(p.remaining) +
+        "</b> de " +
+        cash(p.amount) +
+        "</p><small>" +
+        (p.remind <= data.today
+          ? "Recordatorio hoy"
+          : "Próximo recordatorio · " + short(p.remind)) +
+        "</small>" +
+        '<div class="details">' +
+        btn("collect:" + c.i, "Cobrar", "Banknote", "compact") +
+        btn("cancelPromise:" + c.i, "Cancelar promesa", "", "compact") +
+        "</div></div>"
+      : "") +
+    (past.length
+      ? "<details><summary>Promesas anteriores (" +
+        past.length +
+        ")</summary>" +
+        past
+          .map(
+            (r) =>
+              '<div class="doc"><div>' +
+              short(r.due) +
+              " · " +
+              cash(r.amount) +
+              "</div><b>" +
+              esc(r.status) +
+              "</b></div>",
+          )
+          .join("") +
+        "</details>"
+      : "") +
+    "</section>"
+  );
+}
 function detail(c) {
   const docs = c.all
     .map(
@@ -953,14 +1184,24 @@ function detail(c) {
       "</b></div>" +
       badge(c) +
       "</div>" +
+      '<div class="riskReason">' +
+      riskDot(c.risk) +
+      "<b>Riesgo " +
+      c.risk.toLowerCase() +
+      "</b> · " +
+      c.riskReason +
+      "</div>" +
       (c.count
         ? '<div class="details follow"><div>' +
           icon("Bell", 16) +
           " " +
           (reviews
-            ? "Revisión pendiente"
-            : "Próximo aviso · " + short(c.next > c.due ? c.next : c.due)) +
+            ? c.promise?.remind <= data.today
+              ? "Revisar promesa"
+              : "Revisión pendiente"
+            : "Próximo aviso · " + short(c.notice)) +
           "<small>" +
+          "Deuda · " +
           periods[c.period || data.period] +
           "</small></div>" +
           (reviews
@@ -968,6 +1209,7 @@ function detail(c) {
             : "") +
           "</div>"
         : "") +
+      promiseSection(c) +
       clientNotes(c) +
       '<div class="details"><h3>Documentos</h3>' +
       btn("new:" + c.i, "Nuevo cobro", "Plus", "compact") +
@@ -1000,6 +1242,7 @@ function detail(c) {
   );
 }
 function payment(docs) {
+  const owner = customers.find((c) => c.code === docs[0].code);
   function options() {
     return Object.fromEntries(
       docs.map((r) => [
@@ -1010,7 +1253,15 @@ function payment(docs) {
   }
   modal(
     "Registrar pago",
-    select("doc", "Documento pendiente", options(), docs[0].id) +
+    "<p><b>" +
+      esc(owner.name) +
+      "</b> · " +
+      esc(owner.code) +
+      (owner.promise
+        ? "<br>Promesa pendiente · " + cash(owner.promise.remaining)
+        : "") +
+      "</p>" +
+      select("doc", "Documento pendiente", options(), docs[0].id) +
       '<div class="pair">' +
       field(
         "amount",
@@ -1044,7 +1295,10 @@ function payment(docs) {
   const sel = $("[name=doc]");
   sel.onchange = () => {
     $("[name=amount]").value = (
-      docs.find((r) => r.id == sel.value).balance / 100
+      Math.min(
+        docs.find((r) => r.id == sel.value).balance,
+        owner.promise?.remaining ?? Infinity,
+      ) / 100
     )
       .toFixed(2)
       .replace(".", ",");
@@ -1318,12 +1572,13 @@ function filterModal() {
     Object.fromEntries(["", ...arr].map((v) => [v, v || "Todos"]));
   modal(
     "Filtros",
-    select(
-      "rank",
-      "Prioridad",
-      choices(["Alta", "Media", "Baja"]),
-      filters.rank,
-    ) +
+    select("risk", "Riesgo", choices(riskLevels), filters.risk) +
+      select(
+        "rank",
+        "Prioridad",
+        choices(["Alta", "Media", "Baja"]),
+        filters.rank,
+      ) +
       select(
         "status",
         "Estado",
@@ -1331,6 +1586,8 @@ function filterModal() {
           "Vencida",
           "Sin vencer",
           "Por revisar",
+          "Con promesa",
+          "Promesa vencida",
           ...(view === "clients" ? ["Al día"] : []),
         ]),
         filters.status,
@@ -1362,10 +1619,10 @@ function noticeSetup() {
     "Configurar avisos",
     select("period", "Repetir tras cada revisión", periods, data.period) +
       "<p>Se avisa de cada cliente con saldo vencido o que vence hoy. En su ficha puedes cambiar la frecuencia individual.</p>" +
-      "<p>Los avisos se comprueban al iniciar y cada minuto con el portal abierto. Los avisos de escritorio requieren permiso del navegador.</p>" +
+      "<p>Las promesas tienen su propio aviso diario desde la fecha de recordatorio. Se comprueban al iniciar y cada minuto con la app abierta y desbloqueada. Las notificaciones requieren permiso del navegador.</p>" +
       '<label class="check"><input type="checkbox" name="desktop" ' +
       (localStorage["desktop" + mode] === "on" ? "checked" : "") +
-      ">Mostrar avisos de escritorio</label>",
+      ">Mostrar notificaciones en este dispositivo</label>",
     "Guardar",
     async (p) => {
       if (
@@ -1382,36 +1639,56 @@ function noticeSetup() {
     },
   );
 }
-function notify(force = false) {
+async function notify(force = false) {
   const key = "noticeDate-" + mode,
     stamp = data.today;
   if (!alerts.length || (!force && localStorage[key] === stamp)) return;
   localStorage[key] = stamp;
+  const duePromises = alerts.filter(
+    (c) => c.promise?.remind <= data.today,
+  ).length;
   const msg =
     portfolio() +
     " · " +
     plural(alerts.length, "cliente por revisar", "clientes por revisar") +
     " · " +
-    cash(sum(alerts, "amount"));
+    (duePromises
+      ? plural(duePromises, "promesa pendiente", "promesas pendientes")
+      : cash(sum(alerts, "amount")));
   if (
     localStorage["desktop" + mode] === "on" &&
     "Notification" in window &&
     Notification.permission === "granted"
   ) {
+    const options = {
+      body: duePromises
+        ? "Revisa las promesas de pago pendientes."
+        : "Hay avisos pendientes de revisión.",
+      tag: mode,
+    };
     try {
-      const n = new Notification("CobrosQuin", {
-        body: "Hay avisos pendientes de revisión.",
-        tag: mode,
-      });
+      const n = new Notification("CobrosQuin", options);
       n.onclick = () => {
         window.focus();
         if (!dlg.open) navigate("alerts");
       };
       return;
-    } catch {}
+    } catch {
+      try {
+        const registration = await navigator.serviceWorker?.getRegistration();
+        if (registration?.active && sessionKey) {
+          await registration.showNotification("CobrosQuin", options);
+          return;
+        }
+      } catch {}
+    }
   }
-  if (view !== "alerts") toast(msg, "alerts");
+  if (sessionKey && view !== "alerts" && !dlg.open) toast(msg, "alerts");
 }
+navigator.serviceWorker?.addEventListener("message", (e) => {
+  if (e.data === "openAlerts" && sessionKey && !dlg.open && !busy)
+    navigate("alerts");
+});
 function download() {
   const history = view === "history";
   const rows = filtered().map((r) =>
@@ -1485,6 +1762,97 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 }
 
+async function resizeLogo(file) {
+  requireValid(
+    file.size <= 5 * 1024 * 1024 &&
+      ["image/jpeg", "image/png", "image/webp"].includes(file.type),
+    "Selecciona un PNG, JPG o WebP de hasta 5 MB.",
+  );
+  const image = new Image();
+  image.src = "data:" + file.type + ";base64," + to64(await file.arrayBuffer());
+  try {
+    await image.decode();
+  } catch {
+    throw Error("No se pudo leer el logotipo.");
+  }
+  const scale = Math.min(
+    1,
+    240 / image.naturalWidth,
+    240 / image.naturalHeight,
+  );
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/png");
+}
+function companySettings() {
+  const saved = data.company || { name: "", logo: "" };
+  let logo = saved.logo;
+  modal(
+    "Empresa y apariencia",
+    field(
+      "companyName",
+      "Nombre de la empresa",
+      saved.name,
+      'maxlength="60" placeholder="CobrosQuin"',
+    ) +
+      '<div class="logoEditor"><img id="logoPreview" src="' +
+      esc(logo || "./logo.svg") +
+      '" alt="Vista previa del logotipo">' +
+      '<label>Logotipo<input type="file" id="companyFile" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG o WebP · Hasta 5 MB</small></label></div>' +
+      '<button type="button" class="compact" id="clearLogo">Quitar logotipo</button>' +
+      "<p>La empresa se muestra al desbloquear esta cartera. El nombre y el logotipo se guardan en la copia cifrada.</p>" +
+      select(
+        "theme",
+        "Apariencia en este dispositivo",
+        {
+          auto: "Usar tema del dispositivo",
+          light: "Modo claro",
+          dark: "Modo oscuro",
+        },
+        localStorage.cqTheme || "auto",
+      ),
+    "Guardar cambios",
+    async (p) => {
+      const theme = p.theme;
+      await mutate(
+        "company",
+        { name: p.companyName, logo },
+        "Apariencia actualizada",
+      );
+      localStorage.cqTheme = theme;
+      applyTheme();
+    },
+  );
+  const input = $("#companyFile"),
+    image = $("#logoPreview"),
+    remove = $("#clearLogo"),
+    submit = dlg.querySelector("[type=submit]");
+  remove.hidden = !logo;
+  remove.onclick = () => {
+    input.value = "";
+    logo = "";
+    image.src = "./logo.svg";
+    remove.hidden = true;
+    $("#error").hidden = true;
+  };
+  input.onchange = async () => {
+    if (!input.files.length) return;
+    submit.disabled = input.disabled = remove.disabled = true;
+    $("#error").hidden = true;
+    try {
+      logo = await resizeLogo(input.files[0]);
+      image.src = logo;
+      remove.hidden = false;
+    } catch (error) {
+      input.value = "";
+      if (input.isConnected) fail(error);
+    } finally {
+      submit.disabled = input.disabled = remove.disabled = false;
+    }
+  };
+}
 async function action(el) {
   const [a, k] = el.dataset.act.split(":"),
     c = customers[Number(k)];
@@ -1506,8 +1874,12 @@ async function action(el) {
     case "promptInstall":
       await promptInstall();
       break;
+    case "company":
+      companySettings();
+      break;
     case "profile":
       pop(el, [
+        ["company", "Empresa y apariencia", "Building2"],
         ...(!isAppWindow()
           ? [["install", "Instalar app", "Download"], []]
           : []),
@@ -1523,7 +1895,7 @@ async function action(el) {
             ]
           : []),
         ["period", "Configurar avisos", "Settings"],
-        ["help", "Cómo se prioriza", "Info"],
+        ["help", "Riesgo y prioridad", "Info"],
         [],
         ["backup", "Guardar copia", "Download"],
         ["restore", "Restaurar copia", "Upload"],
@@ -1581,8 +1953,15 @@ async function action(el) {
     }
     case "help":
       modal(
-        "Prioridad de cobro",
-        "<p>Se combinan los días de retraso del documento más antiguo (hasta 60 puntos a los 365 días) y el saldo pendiente del cliente (hasta 40 puntos a los 1.000 €). Antes del vencimiento la prioridad es baja.</p><p>Alta desde 60 puntos, media desde 25 y baja por debajo de 25. Puedes ordenar por cualquier columna.</p><p>El gráfico agrupa cada documento por separado. El primer tramo incluye los que aún no han vencido.</p>",
+        "Riesgo y prioridad",
+        "<p>" +
+          riskDot("Alto") +
+          " <b>Alto</b> · Promesa vencida sin cumplir o 90 días o más de retraso.</p><p>" +
+          riskDot("Medio") +
+          " <b>Medio</b> · De 1 a 89 días de retraso.</p><p>" +
+          riskDot("Bajo") +
+          " <b>Bajo</b> · Sin retrasos. El semáforo resume la situación de cobro actual.</p>" +
+          "<h3>Prioridad de cobro</h3><p>Se combinan los días de retraso del documento más antiguo (hasta 60 puntos a los 365 días) y el saldo pendiente del cliente (hasta 40 puntos a los 1.000 €). Antes del vencimiento la prioridad es baja.</p><p>Alta desde 60 puntos, media desde 25 y baja por debajo de 25.</p><p>En el móvil, desliza el cliente hacia la izquierda para abrir el formulario de pago.</p>",
       );
       break;
     case "expand":
@@ -1607,6 +1986,15 @@ async function action(el) {
       pop(el, [
         ["detail:" + k, "Ver detalle", "FileText"],
         ...(c.count ? [["collect:" + k, "Registrar pago", "Banknote"]] : []),
+        ...(c.count
+          ? [
+              [
+                "promise:" + k,
+                c.promise ? "Renegociar promesa" : "Promesa de pago",
+                "CalendarClock",
+              ],
+            ]
+          : []),
         ["new:" + k, "Nuevo cobro", "Plus"],
         ["contact:" + k, "Añadir nota", "Pencil"],
         ["edit:" + k, "Editar cliente", "Pencil"],
@@ -1617,6 +2005,22 @@ async function action(el) {
       break;
     case "detail":
       detail(c);
+      break;
+    case "promise":
+      promiseForm(c);
+      break;
+    case "cancelPromise":
+      modal(
+        "Cancelar promesa",
+        "<p>Se cancelará el recordatorio de " +
+          cash(c.promise.remaining) +
+          " de " +
+          esc(c.name) +
+          ". El saldo y los pagos se conservan.</p>",
+        "Cancelar promesa",
+        () =>
+          mutate("cancelPromise", agreementRef(c), "Promesa cancelada", c.code),
+      );
       break;
     case "contact":
       addContact(c);
@@ -1679,6 +2083,11 @@ async function action(el) {
     case "filters":
       filterModal();
       break;
+    case "risk":
+      filters.risk = filters.risk === k ? "" : k;
+      page = 1;
+      list();
+      break;
     case "clear":
       filters[k] = "";
       page = 1;
@@ -1699,7 +2108,7 @@ async function action(el) {
               "age",
               "name",
               "count",
-              ...(view === "alerts" ? ["next"] : []),
+              ...(view === "alerts" ? ["notice"] : []),
             ]
         ).map((key) => [
           "order:" + key,
@@ -1711,7 +2120,7 @@ async function action(el) {
       ]);
       break;
     case "order":
-      desc = order === k ? !desc : k !== "name" && k !== "next";
+      desc = order === k ? !desc : k !== "name" && k !== "notice";
       order = k;
       page = 1;
       list();
@@ -1727,7 +2136,77 @@ async function action(el) {
       break;
   }
 }
+// A horizontal gesture only opens the same editable form as the Cobrar button.
+let swipe,
+  ignoreTap = null;
+function finishSwipe(e) {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  if (e.type === "lostpointercapture" && e.target !== swipe.row) return;
+  const { row, dragging, x, y } = swipe;
+  swipe = null;
+  row.classList.remove("dragging", "ready");
+  row.style.removeProperty("--drag");
+  if (!dragging || !row.isConnected) return;
+  ignoreTap = { row, until: performance.now() + 500 };
+  if (
+    e.type === "pointerup" &&
+    x - e.clientX >= 70 &&
+    x - e.clientX > Math.abs(y - e.clientY) * 1.5 &&
+    !dlg.open &&
+    !busy &&
+    sessionKey
+  ) {
+    menu.hidden = true;
+    payment(customers[Number(row.dataset.collect)].docs);
+  }
+}
+main.addEventListener("pointerdown", (e) => {
+  if (
+    !e.isPrimary ||
+    e.pointerType === "mouse" ||
+    !matchMedia("(max-width:740px)").matches ||
+    e.target.closest("button,input,select") ||
+    busy ||
+    dlg.open
+  )
+    return;
+  const row = e.target.closest("[data-collect]");
+  if (row)
+    swipe = {
+      row,
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      dragging: false,
+    };
+});
+main.addEventListener("pointermove", (e) => {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const dx = swipe.x - e.clientX,
+    dy = Math.abs(swipe.y - e.clientY),
+    row = swipe.row;
+  if (!swipe.dragging) {
+    if (Math.max(Math.abs(dx), dy) < 10) return;
+    if (dx < dy * 1.5) {
+      swipe = null;
+      return;
+    }
+    swipe.dragging = true;
+    row.setPointerCapture(e.pointerId);
+    row.classList.add("dragging");
+  }
+  row.classList.toggle("ready", dx >= 70 && dx > dy * 1.5);
+  row.style.setProperty("--drag", -Math.min(96, Math.max(0, dx)) + "px");
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+  main.addEventListener(type, finishSwipe);
 document.addEventListener("click", (e) => {
+  if (
+    ignoreTap &&
+    performance.now() < ignoreTap.until &&
+    ignoreTap.row.contains(e.target)
+  )
+    return;
   const el = e.target.closest("[data-act]");
   menu.hidden = true;
   if (el && !busy) action(el).catch(fail);
@@ -1745,6 +2224,7 @@ dlg.oncancel = (e) => {
 const poll = setInterval(async () => {
   if (
     !sessionKey ||
+    swipe ||
     dlg.open ||
     !menu.hidden ||
     busy ||

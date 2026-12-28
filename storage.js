@@ -26,6 +26,31 @@ const isAmount = (n) => Number.isSafeInteger(n) && n > 0 && n <= 1e12;
 const isID = (n) => Number.isSafeInteger(n) && n > 0;
 const isPeriod = (n) => [1, 3, 7, 14, 30].includes(n);
 const contactTypes = ["Nota", "Llamada", "Mensaje", "Acuerdo"];
+const reminderDays = [0, 1, 3, 7];
+function validAgreement(p) {
+  return (
+    p &&
+    validDate(p.start) &&
+    validDate(p.due) &&
+    p.due >= p.start &&
+    isAmount(p.amount) &&
+    reminderDays.includes(p.lead) &&
+    Number.isSafeInteger(p.after) &&
+    p.after >= 0 &&
+    (p.cancelled === undefined || validDate(p.cancelled)) &&
+    (p.reviewed === undefined || validDate(p.reviewed))
+  );
+}
+function validCompany(v) {
+  return (
+    v &&
+    typeof v.name === "string" &&
+    v.name.length <= 60 &&
+    typeof v.logo === "string" &&
+    v.logo.length <= 350000 &&
+    (!v.logo || /^data:image\/png;base64,[a-zA-Z0-9+/]+={0,2}$/.test(v.logo))
+  );
+}
 function validContact(entry) {
   return (
     contactTypes.includes(entry?.kind) &&
@@ -55,6 +80,7 @@ function checkBook(book) {
   const err = "Copia de seguridad incompatible o incompleta.";
   requireValid(
     version === 1 &&
+      (book.company === undefined || validCompany(book.company)) &&
       (book.lastPdf === undefined || validDate(book.lastPdf)) &&
       isPeriod(period) &&
       [clients, docs, payments].every(Array.isArray),
@@ -69,6 +95,9 @@ function checkBook(book) {
     if (c.alias !== undefined) c.alias = cleanAlias(c.alias);
     requireValid(
       strings(c, "code", "name", "phone", "notes") &&
+        (c.agreements === undefined ||
+          (Array.isArray(c.agreements) &&
+            c.agreements.every(validAgreement))) &&
         (c.contacts === undefined ||
           (Array.isArray(c.contacts) && c.contacts.every(validContact))) &&
         c.name.trim() &&
@@ -116,17 +145,91 @@ function checkBook(book) {
   }
   return book;
 }
-function stateOf(book) {
+function stateOf(book, today = isoDay()) {
   const d = structuredClone(book),
     totals = new Map();
-  d.today = isoDay();
-  for (const p of d.payments)
-    if (!p.reversed) totals.set(p.doc, (totals.get(p.doc) || 0) + p.amount);
+  d.today = today;
+  const documentOwners = new Map(d.docs.map((r) => [r.id, r.code]));
+  const payments = new Map(),
+    oldest = new Map();
+  for (const p of d.payments) {
+    if (p.reversed) continue;
+    totals.set(p.doc, (totals.get(p.doc) || 0) + p.amount);
+    const code = documentOwners.get(p.doc);
+    if (!payments.has(code)) payments.set(code, []);
+    payments.get(code).push(p);
+  }
   for (const r of d.docs) r.balance = r.amount - (totals.get(r.id) || 0);
   d.docs.sort((a, b) => a.due.localeCompare(b.due) || a.id - b.id);
   d.clients.sort((a, b) => a.name.localeCompare(b.name, "es"));
-  for (const c of d.clients)
+  for (const doc of d.docs) {
+    if (!doc.balance) continue;
+    if (!oldest.has(doc.code)) oldest.set(doc.code, doc.due);
+  }
+  for (const c of d.clients) {
     c.next = c.reviewed ? shift(c.reviewed, c.period || d.period) : d.today;
+    const due = oldest.get(c.code);
+    c.notice = due && due > c.next ? due : c.next;
+    c.promise = null;
+    const entries = c.agreements || [];
+    const receipts = payments.get(c.code) || [];
+    for (const [i, entry] of entries.entries()) {
+      // Payment ranges are disjoint, including after a replacement or reversal.
+      const end = entries[i + 1]?.after ?? Infinity;
+      const paid = receipts.reduce(
+        (sum, p) =>
+          sum +
+          (p.id > entry.after && p.id <= end && p.paid >= entry.start
+            ? p.amount
+            : 0),
+        0,
+      );
+      entry.remaining = Math.max(0, entry.amount - paid);
+      entry.status = entry.cancelled
+        ? "Cancelada"
+        : !entry.remaining
+          ? "Cumplida"
+          : i < entries.length - 1
+            ? "Sustituida"
+            : !due
+              ? "Sin saldo"
+              : entry.due < today
+                ? "Vencida"
+                : entry.due === today
+                  ? "Hoy"
+                  : "Pendiente";
+      if (
+        i !== entries.length - 1 ||
+        entry.cancelled ||
+        !entry.remaining ||
+        !due
+      )
+        continue;
+      c.promise = entry;
+      entry.remind = shift(entry.due, -entry.lead);
+      if (entry.reviewed && entry.reviewed >= entry.remind)
+        entry.remind = shift(entry.reviewed, 1);
+      if (entry.remind < today) entry.remind = today;
+      if (entry.remind < c.notice) c.notice = entry.remind;
+    }
+    const broken = c.promise?.due < today;
+    const late = due && due < today;
+    c.risk =
+      broken || (late && due <= shift(today, -90))
+        ? "Alto"
+        : late
+          ? "Medio"
+          : "Bajo";
+    c.riskReason = broken
+      ? "Promesa vencida"
+      : c.risk === "Alto"
+        ? "90 días o más de retraso"
+        : late
+          ? "Deuda vencida hace menos de 90 días"
+          : due
+            ? "Sin retrasos"
+            : "Sin deuda pendiente";
+  }
   return d;
 }
 // Only generated documents from older versions carry the "Ejemplo" source.
@@ -314,6 +417,43 @@ function applyAction(b, action, p) {
   const client = b.clients.find((c) => c.code === p.code),
     now = new Date().toISOString();
   switch (action) {
+    case "company":
+      requireValid(validCompany(p), "Revisa el nombre y el logotipo.");
+      b.company = { name: p.name.trim(), logo: p.logo };
+      break;
+    case "promise":
+    case "cancelPromise": {
+      const state = stateOf(b);
+      const current = state.clients.find((c) => c.code === p.code);
+      requireValid(
+        client &&
+          (client.agreements?.length || 0) === p.index &&
+          (current.promise?.remaining ?? 0) === p.previous,
+        "La promesa ha cambiado. Vuelve a abrir la ficha.",
+      );
+      if (action === "cancelPromise") {
+        requireValid(current.promise, "No hay una promesa pendiente.");
+        client.agreements.at(-1).cancelled = state.today;
+        break;
+      }
+      const balance = state.docs.reduce(
+        (sum, d) => sum + (d.code === p.code ? d.balance : 0),
+        0,
+      );
+      const entry = {
+        start: state.today,
+        due: p.due,
+        amount: p.amount,
+        lead: p.lead,
+        after: b.payments.reduce((id, r) => Math.max(id, r.id), 0),
+      };
+      requireValid(
+        validAgreement(entry) && entry.amount <= balance,
+        "Elige hoy o una fecha posterior y un importe positivo que no supere la deuda.",
+      );
+      (client.agreements ??= []).push(entry);
+      break;
+    }
     case "new": {
       const auto = () => "M-" + crypto.randomUUID().slice(0, 8).toUpperCase();
       const code = p.code?.trim() || auto(),
@@ -359,8 +499,17 @@ function applyAction(b, action, p) {
       b.period = p.period;
       break;
     case "review":
-      for (const c of b.clients)
-        if (p.codes.includes(c.code)) c.reviewed = isoDay();
+      for (const c of b.clients) {
+        if (!p.codes.includes(c.code)) continue;
+        c.reviewed = isoDay();
+        const agreement = c.agreements?.at(-1);
+        if (
+          agreement &&
+          !agreement.cancelled &&
+          shift(agreement.due, -agreement.lead) <= c.reviewed
+        )
+          agreement.reviewed = c.reviewed;
+      }
       break;
     case "edit":
       Object.assign(client, {

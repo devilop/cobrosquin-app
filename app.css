@@ -1874,3 +1874,406 @@ header {
     min-width: 0;
   }
 }
+/* Business identity and payment reminders */
+.brand,
+.brand strong {
+  min-width: 0;
+}
+.brand strong {
+  font-weight: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.brand img {
+  flex: none;
+}
+.companyLogo,
+#logoPreview {
+  object-fit: contain;
+  background: white;
+  padding: 2px;
+  border-radius: 8px;
+}
+.companyLogo {
+  width: 42px;
+  height: 36px;
+}
+.logoEditor {
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+}
+#logoPreview {
+  width: 66px;
+  height: 66px;
+  border: 1px solid var(--line);
+}
+#companyFile {
+  padding: 8px 6px;
+  font-size: 0.84rem;
+}
+#clearLogo {
+  align-self: flex-start;
+}
+#popover {
+  max-height: calc(100dvh - 100px);
+  overflow: auto;
+  max-width: calc(100vw - 16px);
+}
+#riskBar:not(:empty) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px 14px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+#riskBar button {
+  min-height: 36px;
+  padding: 0 11px;
+  font-size: 0.84rem;
+  border-radius: 18px;
+  gap: 6px;
+}
+#riskBar .plain {
+  padding: 0;
+  width: auto;
+  margin-right: 4px;
+}
+#riskBar button[aria-pressed="true"] {
+  border-color: var(--blue);
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.riskDot {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #0001;
+}
+.riskDot.Alto {
+  background: #ea414e;
+}
+.riskDot.Medio {
+  background: #f6b500;
+}
+.riskDot.Bajo {
+  background: #0ab383;
+}
+.avatar {
+  position: relative;
+}
+.avatar > span {
+  position: absolute;
+  inset: 0;
+}
+.avatar .riskDot {
+  position: absolute;
+  bottom: -1px;
+  right: -2px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--surface, #fff);
+}
+.riskReason {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.riskReason .riskDot {
+  margin-right: 6px;
+}
+.riskReason b {
+  color: var(--ink, #182b49);
+}
+.person .promiseLine {
+  color: #1e59c8;
+  font-weight: 600;
+}
+.person .promiseLine.late {
+  color: #bf293d;
+}
+.pledge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  border-radius: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  background: var(--tint, #f6f9ff);
+}
+.pledge .details {
+  margin-top: 5px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pledge .compact {
+  min-height: 42px;
+}
+.pledge small {
+  margin-top: 0;
+}
+.modalBody .balance {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 740px) {
+  .brand .companyLogo {
+    width: 36px;
+    height: 30px;
+  }
+  #riskBar:not(:empty) {
+    padding: 0 12px 12px;
+    gap: 6px;
+  }
+  #riskBar button {
+    flex: 1;
+    padding: 0 5px;
+    font-size: 0.81rem;
+    min-height: 44px;
+    gap: 5px;
+    border-radius: 12px;
+  }
+  #riskBar .plain {
+    flex: none;
+  }
+  #list .badge.priority,
+  .balance .badge.priority {
+    background: transparent;
+    color: var(--muted);
+    padding: 0;
+    font-weight: 550;
+    font-size: 0.78rem;
+    gap: 4px;
+    text-transform: lowercase;
+  }
+  .badge.priority i {
+    display: none;
+  }
+  .badge.priority:before {
+    content: "Prioridad";
+    text-transform: none;
+  }
+  .modalBody .details,
+  .pledge .details {
+    gap: 8px;
+  }
+  #list .scroll {
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+  #list tr[data-collect] {
+    touch-action: pan-y pinch-zoom;
+  }
+  #list tr.dragging {
+    transform: translateX(var(--drag));
+    user-select: none;
+  }
+  #list tr.dragging:after {
+    content: "Cobrar";
+    position: absolute;
+    display: grid;
+    place-items: center;
+    top: 0;
+    left: 100%;
+    width: 96px;
+    height: 100%;
+    background: #355780;
+    color: white;
+    font-size: 0.9rem;
+    font-weight: 650;
+  }
+  #list tr.ready:after {
+    background: #08775e;
+  }
+}
+@media (max-width: 450px) {
+  #riskBar .plain svg {
+    display: none;
+  }
+  #riskBar .plain {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  #riskBar:not(:empty) {
+    padding: 0 9px 10px;
+    gap: 4px;
+  }
+  #riskBar button {
+    font-size: 0.77rem;
+    gap: 4px;
+  }
+}
+@media (max-width: 365px) {
+  #riskBar .plain {
+    margin-right: 0;
+  }
+  #list .badge.priority {
+    display: grid;
+    gap: 0;
+    text-align: center;
+  }
+  #riskBar button {
+    font-size: 0.735rem;
+    padding: 0 3px;
+  }
+  #riskBar .riskDot {
+    width: 8px;
+    height: 8px;
+  }
+}
+
+/* Dark palette for the entire local app, including login and PDF review. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #e7edf9;
+  --surface: #152339;
+  --muted: #a9bbd5;
+  --line: #2c405b;
+  --tint: #1d304b;
+  --blue: #92baff;
+  --shadow: 0 2px 6px #050a151a;
+  color: var(--ink);
+  background: #0a1322;
+}
+[data-theme="dark"]
+  :is(button, .search, input, select, textarea):not(
+    .primary,
+    .plain,
+    .installLink,
+    .collect,
+    header button
+  ) {
+  background-color: #101d31;
+  border-color: #364f70;
+  color: var(--ink);
+}
+[data-theme="dark"]
+  :is(.panel, .ages, .paymentCard, dialog, #popover, .loginPanel) {
+  background-color: var(--surface);
+  border-color: var(--line);
+}
+[data-theme="dark"] .total {
+  border-color: #2550ab;
+  background: linear-gradient(116deg, #11399c, #1f54c9 65%, #2367d8);
+}
+[data-theme="dark"] :is(.primary, .primary:hover) {
+  color: white;
+  background: #225fd9;
+  border-color: #3277ff;
+}
+[data-theme="dark"]
+  :is(th, .bar, .pledge, tr[data-act]:hover, #loginForm input[readonly]) {
+  background-color: var(--tint);
+}
+[data-theme="dark"]
+  :is(
+    .money,
+    .person b,
+    .contact .notes,
+    .search input,
+    .tools button,
+    .legend b,
+    td
+  ) {
+  color: var(--ink);
+}
+[data-theme="dark"]
+  :is(
+    th,
+    small,
+    footer,
+    .legend > div > div,
+    .tools svg,
+    .count,
+    .ageTitle button,
+    .dotbtn,
+    .loginPanel p,
+    .versionLabel,
+    .loginPanel .loginHint,
+    #reveal,
+    #loginForm input[readonly],
+    .search
+  ) {
+  color: var(--muted);
+}
+[data-theme="dark"]
+  :is(.compact, .promiseLine, .loginBrand span, .paymentCard .check) {
+  color: var(--blue);
+}
+[data-theme="dark"]
+  :is(
+    .balance,
+    .notice,
+    .drop,
+    .chip,
+    .collect,
+    #counter,
+    .safety,
+    .paymentCard:has(:checked)
+  ) {
+  background-color: #193458;
+  color: #b9d6ff;
+  border-color: #355a88;
+}
+[data-theme="dark"] :is(.paymentCard:has(:checked), .drop) {
+  border-color: var(--blue);
+}
+[data-theme="dark"] :is(.red, .person .promiseLine.late) {
+  color: #ff96a1;
+}
+[data-theme="dark"] :is(.Alta, #error, #loginError) {
+  background: #4a2333;
+  color: #ffb5bb;
+}
+[data-theme="dark"] :is(.Media, .missingNotice) {
+  background: #41321b;
+  color: #ffdb91;
+  border-color: #755c33;
+}
+[data-theme="dark"] :is(.paymentHead span, .missingNotice p) {
+  color: #ffdb91;
+}
+[data-theme="dark"] .Baja {
+  background: #103f3b;
+  color: #7ce6c7;
+}
+[data-theme="dark"] .avatar {
+  background: #264366;
+  color: #c1ddff;
+}
+[data-theme="dark"] .check:has(:disabled) {
+  color: var(--muted);
+}
+[data-theme="dark"] .paymentCard .check:has(:disabled) {
+  color: var(--muted);
+}
+[data-theme="dark"] dialog::backdrop {
+  background: #030813a8;
+}
+[data-theme="dark"] #riskBar button[aria-pressed="true"] {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+[data-theme="dark"] #list tr:has(.badge) td:nth-child(3) {
+  color: var(--muted);
+}
+[data-theme="dark"] body.locked {
+  background: linear-gradient(155deg, #0d1930, #102547, #070e1c);
+}
+[data-theme="dark"] .plain:hover {
+  background-color: var(--tint);
+  color: var(--blue);
+}
+@media (max-width: 740px) {
+  [data-theme="dark"] nav {
+    background: var(--surface);
+    border-color: var(--line);
+  }
+  [data-theme="dark"] nav button:not(.selected) {
+    color: var(--muted);
+  }
+}

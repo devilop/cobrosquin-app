@@ -1,7 +1,21 @@
 // Cache only public, static files. PDF inputs and ledger data never enter this cache.
 const prefix = "cobrosquin-shell-";
-const release = "2.2.0";
+const release = "2.3.0";
 const version = prefix + release;
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window" });
+      const app = windows.find((client) =>
+        client.url.startsWith(self.registration.scope),
+      );
+      if (!app) return self.clients.openWindow(self.registration.scope);
+      await app.focus();
+      app.postMessage("openAlerts");
+    })(),
+  );
+});
 const assets = [
   "./",
   "./index.html",
