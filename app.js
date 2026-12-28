@@ -244,13 +244,11 @@ function render() {
     '<span class="divider"></span>' +
     btn(
       "profile",
-      '<span class="user">JQ</span><span class="profile-name">Joaquín<small>' +
-        portfolio() +
-        "</small></span>" +
-        icon("ChevronDown", 16),
-      "",
+      data.hasPrevious ? portfolio() : "",
+      "Settings",
       "userMenu",
-      "Perfil y ajustes",
+      "Ajustes de cartera",
+      22,
     ) +
     "</div>";
   let actions =

@@ -213,10 +213,19 @@ nav .selected:after {
   background: #ffffff30;
 }
 .userMenu {
-  gap: 11px;
-  text-align: left;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border-radius: 12px;
+  color: #e3eaf8;
+  font-size: 0.81rem;
+  white-space: nowrap;
 }
-.user,
+.userMenu:hover,
+.userMenu:focus-visible {
+  background: #ffffff18;
+  color: white;
+}
 .avatar {
   display: grid;
   place-items: center;
@@ -228,20 +237,6 @@ nav .selected:after {
   font-size: 0.84rem;
   width: 38px;
   height: 38px;
-}
-.profile-name {
-  font-weight: 580;
-  line-height: 1.45;
-}
-.profile-name small {
-  font-size: 0.75rem;
-  color: #b9c9e6;
-  font-weight: 440;
-  margin: 0;
-}
-.userMenu svg {
-  margin-left: 5px;
-  color: #bccce5;
 }
 .heading,
 .toolbar,
@@ -927,9 +922,6 @@ select {
   .profile {
     gap: 11px;
   }
-  .userMenu .profile-name {
-    display: none;
-  }
   .summary {
     grid-template-columns: 36% 1fr;
   }
@@ -981,13 +973,6 @@ select {
   }
   .brand img {
     width: 30px;
-  }
-  .user {
-    width: 34px;
-    height: 34px;
-  }
-  .userMenu {
-    gap: 3px;
   }
   nav {
     order: 3;
@@ -1206,23 +1191,9 @@ select {
     width: 26px;
     margin-right: 7px;
   }
-  .userMenu {
-    min-height: 44px;
-    gap: 7px;
-  }
-  .profile-name {
-    display: block;
-    font-size: 0.81rem;
-  }
   .profile .bell,
   .profile .divider {
     display: none;
-  }
-  .userMenu svg {
-    margin-left: 0;
-  }
-  .profile-name small {
-    font-size: 0.75rem;
   }
   nav {
     position: fixed;
@@ -1517,9 +1488,6 @@ select {
   }
 }
 @media (max-width: 365px) {
-  .user {
-    display: none;
-  }
   .actions button {
     gap: 4px;
     padding: 0 4px;
@@ -1550,19 +1518,6 @@ select {
   .actions button svg {
     width: 16px;
   }
-  .userMenu {
-    gap: 4px;
-  }
-}
-@media (max-width: 920px) {
-  .userMenu .profile-name {
-    display: block;
-  }
-}
-@media (min-width: 741px) and (max-width: 850px) {
-  .userMenu .user {
-    display: none;
-  }
 }
 @media (max-width: 365px) {
   .tools .sort svg:first-child {
@@ -1571,9 +1526,6 @@ select {
   .tools button {
     font-size: 0.815rem;
     padding-inline: 5px;
-  }
-  .userMenu .profile-name {
-    font-size: 0.79rem;
   }
   .actions button {
     min-height: 48px;
