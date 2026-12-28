@@ -182,7 +182,7 @@ async function unpackBackup(record, password) {
   const key = password ? await passwordKey(password, record.salt) : sessionKey;
   return checkBook(await unseal(key, record, BACKUP));
 }
-async function request(action, p = {}, aliasChanges = []) {
+async function request(action, p = {}, options = {}) {
   const key = sessionKey,
     selected = mode;
   requireValid(key, "Desbloquea la cartera para continuar.");
@@ -193,9 +193,18 @@ async function request(action, p = {}, aliasChanges = []) {
     result;
   if (action === "backup") return seal(key, source.salt, b, BACKUP);
   if (action === "restore") b = withoutExamples(p);
-  else if (action === "preview" || action === "import")
-    result = { rows: importDocs(b, p, aliasChanges) };
-  else if (action !== "state") applyAction(b, action, p);
+  else if (action === "preview" || action === "import") {
+    if (action === "import")
+      requireValid(
+        options.revision === source.iv && options.mode === selected,
+        "La cartera cambió desde la vista previa. Cierra y vuelve a seleccionar el PDF.",
+      );
+    result = {
+      ...importDocs(b, p, options.aliases, options),
+      revision: source.iv,
+      mode: selected,
+    };
+  } else if (action !== "state") applyAction(b, action, p);
   if (action !== "state" && action !== "preview") {
     books[selected] = checkBook(b);
     const record = await seal(key, source.salt, books, VAULT);

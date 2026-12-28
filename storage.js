@@ -25,6 +25,17 @@ function validDate(v) {
 const isAmount = (n) => Number.isSafeInteger(n) && n > 0 && n <= 1e12;
 const isID = (n) => Number.isSafeInteger(n) && n > 0;
 const isPeriod = (n) => [1, 3, 7, 14, 30].includes(n);
+const contactTypes = ["Nota", "Llamada", "Mensaje", "Acuerdo"];
+function validContact(entry) {
+  return (
+    contactTypes.includes(entry?.kind) &&
+    typeof entry.text === "string" &&
+    entry.text.length <= 2000 &&
+    !!entry.text.trim() &&
+    typeof entry.created === "string" &&
+    Number.isFinite(Date.parse(entry.created))
+  );
+}
 function cleanAlias(value = "") {
   requireValid(
     typeof value === "string" && value.length <= 40,
@@ -44,6 +55,7 @@ function checkBook(book) {
   const err = "Copia de seguridad incompatible o incompleta.";
   requireValid(
     version === 1 &&
+      (book.lastPdf === undefined || validDate(book.lastPdf)) &&
       isPeriod(period) &&
       [clients, docs, payments].every(Array.isArray),
     err,
@@ -57,6 +69,8 @@ function checkBook(book) {
     if (c.alias !== undefined) c.alias = cleanAlias(c.alias);
     requireValid(
       strings(c, "code", "name", "phone", "notes") &&
+        (c.contacts === undefined ||
+          (Array.isArray(c.contacts) && c.contacts.every(validContact))) &&
         c.name.trim() &&
         c.code &&
         (!c.reviewed || validDate(c.reviewed)) &&
@@ -74,6 +88,8 @@ function checkBook(book) {
         strings(r, "ref", "series", "part", "source", "created") &&
         validDate(r.created.slice(0, 10)) &&
         isAmount(r.amount) &&
+        (r.pdfAmount === undefined || isAmount(r.pdfAmount)) &&
+        (r.pdfAbsent === undefined || typeof r.pdfAbsent === "boolean") &&
         validDate(r.due) &&
         validDate(r.issued),
       err,
@@ -160,8 +176,29 @@ function appendDoc(b, r, source) {
     source,
   });
 }
-function importDocs(b, rows, aliasChanges = []) {
+// Run on a private copy for preview and again at commit against the same revision.
+// Retain the last reported amount separately from the local outstanding balance.
+function importDocs(b, rows, aliasChanges = [], options = {}) {
   const old = stateOf(b);
+  const originals = new Map(b.docs.map((d) => [d.id, d]));
+  const proposals = [],
+    seen = new Set(),
+    incoming = new Set();
+  function propose(doc, target) {
+    proposals.push({
+      doc: doc.id,
+      code: doc.code,
+      ref: doc.ref,
+      series: doc.series,
+      part: doc.part,
+      due: doc.due,
+      balance: doc.balance,
+      previous: doc.pdfAmount,
+      absentBefore: !!doc.pdfAbsent,
+      target,
+      amount: doc.balance - target,
+    });
+  }
   const key = (r) =>
     JSON.stringify([r.code, r.ref.toUpperCase(), r.series, r.part]);
   const byKey = new Map(old.docs.map((r) => [key(r), r])),
@@ -169,26 +206,74 @@ function importDocs(b, rows, aliasChanges = []) {
   const results = rows.map((r) => {
     const same =
       byKey.get(key(r)) || byKey.get(key({ ...r, series: "", part: "1" }));
+    requireValid(!incoming.has(key(r)), "Documento repetido en el PDF.");
+    incoming.add(key(r));
+    if (same) seen.add(same.id);
     let status = "Nuevo";
-    if (same)
-      status =
-        same.balance === r.amount &&
-        same.due === r.due &&
-        same.issued === r.issued
-          ? "Existente"
-          : "Saldo o fecha diferente";
-    else if (
+    if (
       names.has(r.code) &&
       names.get(r.code).toUpperCase() !== r.name.toUpperCase()
-    )
+    ) {
       status = "Nombre diferente";
-    else {
+    } else if (same) {
+      const datesMatch = same.due === r.due && same.issued === r.issued;
+      status =
+        datesMatch && same.balance === r.amount
+          ? "Existente"
+          : "Saldo o fecha diferente";
+      if (same.source === "PDF" && datesMatch) {
+        if (
+          r.amount < same.balance &&
+          r.amount <= (same.pdfAmount ?? same.amount)
+        ) {
+          propose(same, r.amount);
+          status = "Posible pago";
+        }
+        const doc = originals.get(same.id);
+        doc.pdfAmount = r.amount;
+        doc.pdfAbsent = false;
+      }
+    } else {
       appendDoc(b, r, "PDF");
+      b.docs.at(-1).pdfAmount = r.amount;
       names.set(r.code, r.name);
-      byKey.set(key(r), r);
     }
     return { ...r, status };
   });
+  for (const doc of old.docs) {
+    if (doc.source !== "PDF" || !doc.balance || seen.has(doc.id)) continue;
+    propose(doc, 0);
+    if (options.complete === true) originals.get(doc.id).pdfAbsent = true;
+  }
+  const choices = options.payments ?? [];
+  const available = new Map(proposals.map((p) => [p.doc, p]));
+  for (const choice of choices) {
+    const p = available.get(choice.doc);
+    requireValid(
+      p && p.amount === choice.amount && p.target === choice.target,
+      "El saldo ha cambiado. Revisa otra vez el PDF.",
+    );
+    requireValid(
+      p.target > 0 || options.complete === true,
+      "Confirma que el listado está completo para cobrar documentos ausentes.",
+    );
+    requireValid(typeof choice.note === "string" && choice.note.length <= 500);
+    available.delete(choice.doc);
+    const reason = p.target
+      ? "PDF · Saldo reducido"
+      : "PDF · Documento ausente";
+    recordPayment(
+      b,
+      {
+        doc: p.doc,
+        amount: p.amount,
+        paid: choice.paid,
+        note: reason + (choice.note.trim() ? " · " + choice.note.trim() : ""),
+      },
+      p.balance,
+    );
+  }
+  b.lastPdf = old.today;
   const clients = new Map(b.clients.map((c) => [c.code, c]));
   for (const entry of aliasChanges) {
     const client = clients.get(entry.code);
@@ -200,7 +285,30 @@ function importDocs(b, rows, aliasChanges = []) {
     );
     client.alias = cleanAlias(entry.value);
   }
-  return results;
+  return {
+    rows: results,
+    proposals,
+    previousDate: old.lastPdf,
+    paymentCount: choices.length,
+  };
+}
+function recordPayment(b, p, balance) {
+  requireValid(
+    isAmount(p.amount) && p.amount <= balance,
+    "El pago supera el saldo pendiente.",
+  );
+  requireValid(
+    validDate(p.paid) && p.paid <= isoDay(),
+    "Revisa la fecha del pago. No puede ser futura.",
+  );
+  b.payments.push({
+    id: (b.payments.at(-1)?.id || 0) + 1,
+    created: new Date().toISOString(),
+    doc: Number(p.doc),
+    amount: p.amount,
+    paid: p.paid,
+    note: p.note.trim(),
+  });
 }
 function applyAction(b, action, p) {
   const client = b.clients.find((c) => c.code === p.code),
@@ -225,21 +333,20 @@ function applyAction(b, action, p) {
       break;
     }
     case "pay": {
-      const doc = Number(p.doc);
-      requireValid(
-        isAmount(p.amount) &&
-          p.amount <= stateOf(b).docs.find((d) => d.id === doc)?.balance,
-        "El pago supera el saldo pendiente.",
+      recordPayment(
+        b,
+        p,
+        stateOf(b).docs.find((d) => d.id === Number(p.doc))?.balance,
       );
-      requireValid(p.paid <= isoDay(), "El pago no puede tener fecha futura.");
-      b.payments.push({
-        id: (b.payments.at(-1)?.id || 0) + 1,
-        created: now,
-        doc,
-        amount: p.amount,
-        paid: p.paid,
-        note: p.note.trim(),
-      });
+      break;
+    }
+    case "contact": {
+      const entry = { kind: p.kind, text: p.text.trim(), created: now };
+      requireValid(
+        client && validContact(entry),
+        "Escribe una nota de hasta 2000 caracteres.",
+      );
+      (client.contacts ??= []).push(entry);
       break;
     }
     case "reverse": {
@@ -361,8 +468,7 @@ async function extractPDF(file) {
       }
     }
     requireValid(
-      rows.length &&
-        !group.length &&
+      !group.length &&
         totals.length === 1 &&
         totals[0] === rows.reduce((v, r) => v + r.amount, 0),
       "El detalle no coincide con los totales. No se ha importado nada.",

@@ -1752,3 +1752,125 @@ header {
     font-size: 0.85rem;
   }
 }
+.followLog,
+.reconcile,
+.missingNotice {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.followLog summary,
+.pdfRows summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--blue);
+  padding: 12px 0;
+}
+.contact {
+  border-left: 3px solid #8aafff;
+  padding: 4px 12px;
+  font-size: 0.85rem;
+}
+.contact + .contact {
+  margin-top: 12px;
+}
+.contact p.notes {
+  margin-top: 5px;
+  color: #34445c;
+}
+.missingNotice,
+.paymentCard {
+  border: 1px solid #dfe6f2;
+  border-radius: 12px;
+  padding: 14px;
+}
+.missingNotice {
+  background: #fffaef;
+  border-color: #f5dfa4;
+  color: #764905;
+  gap: 6px;
+}
+.missingNotice p {
+  color: #785927;
+}
+.paymentHead,
+.paymentCard dl div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.paymentHead span {
+  font-size: 0.78rem;
+  color: #85500a;
+  font-weight: 600;
+}
+.paymentCard small {
+  overflow-wrap: anywhere;
+}
+.paymentCard dl {
+  margin: 12px 0 0;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+.paymentCard dt {
+  color: var(--muted);
+}
+.paymentCard dd {
+  margin: 0;
+  font-weight: 600;
+}
+.paymentCard:has(:checked) {
+  border-color: #6592ef;
+  background: #f5f9ff;
+}
+.paymentCard .pair {
+  margin-top: 8px;
+}
+.reconcile .check {
+  min-height: 46px;
+  line-height: 1.45;
+  cursor: pointer;
+  gap: 10px;
+}
+.paymentCard .check {
+  color: #174ebb;
+}
+.reconcile .check input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.reconcile .check:has(:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
+.modalBody:has(.reconcile) + .modalFoot .primary {
+  white-space: normal;
+  padding-block: 9px;
+  line-height: 1.35;
+}
+@media (max-width: 740px) {
+  .followLog .compact {
+    min-height: 44px;
+  }
+  .paymentCard input[type="date"] {
+    min-width: 0;
+  }
+  .paymentCard,
+  .missingNotice {
+    padding: 12px;
+  }
+  .pdfRows {
+    min-width: 0;
+  }
+}

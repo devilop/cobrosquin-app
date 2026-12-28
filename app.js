@@ -195,9 +195,15 @@ function prepare(d) {
         : 60 * Math.min(c.age / 365, 1) + 40 * Math.min(c.amount / 100000, 1);
     c.rank = c.score >= 60 ? "Alta" : c.score >= 25 ? "Media" : "Baja";
     c.search = norm(
-      [c.name, c.original, c.code, c.phone, ...c.all.map((r) => r.ref)].join(
-        " ",
-      ),
+      [
+        c.name,
+        c.original,
+        c.code,
+        c.phone,
+        c.notes,
+        ...(c.contacts || []).map((r) => r.kind + " " + r.text),
+        ...c.all.map((r) => r.ref),
+      ].join(" "),
     );
   }
   active = customers.filter((c) => c.amount);
@@ -861,6 +867,52 @@ function edit(c) {
       ),
   );
 }
+function addContact(c) {
+  modal(
+    "Añadir nota",
+    "<p>" +
+      esc(c.name) +
+      " · " +
+      esc(c.code) +
+      "</p>" +
+      select(
+        "kind",
+        "Tipo de seguimiento",
+        Object.fromEntries(contactTypes.map((k) => [k, k])),
+      ) +
+      '<label>Nota<textarea name="text" rows="5" required maxlength="2000" placeholder="¿Qué habéis acordado?"></textarea></label>',
+    "Guardar nota",
+    (p) => mutate("contact", { ...p, code: c.code }, "Nota guardada", c.code),
+  );
+}
+function clientNotes(c) {
+  const entries = (c.contacts || []).slice().reverse();
+  const item = (entry) =>
+    '<div class="contact"><b>' +
+    esc(entry.kind) +
+    " · " +
+    new Date(entry.created).toLocaleString("es-ES", {
+      dateStyle: "short",
+      timeStyle: "short",
+    }) +
+    '</b><p class="notes">' +
+    esc(entry.text) +
+    "</p></div>";
+  return (
+    '<section class="followLog"><div class="details"><h3>Seguimiento</h3>' +
+    btn("contact:" + c.i, "Añadir nota", "Plus", "compact") +
+    "</div>" +
+    (entries.length ? item(entries[0]) : "") +
+    (entries.length > 1
+      ? "<details><summary>Notas anteriores (" +
+        (entries.length - 1) +
+        ")</summary>" +
+        entries.slice(1).map(item).join("") +
+        "</details>"
+      : "") +
+    "</section>"
+  );
+}
 function detail(c) {
   const docs = c.all
     .map(
@@ -916,6 +968,7 @@ function detail(c) {
             : "") +
           "</div>"
         : "") +
+      clientNotes(c) +
       '<div class="details"><h3>Documentos</h3>' +
       btn("new:" + c.i, "Nuevo cobro", "Plus", "compact") +
       "</div>" +
@@ -1020,6 +1073,88 @@ function choosePDF() {
     preview(e.dataTransfer.files[0]);
   };
 }
+function paymentReview(proposals, clients, previousDate) {
+  if (!proposals.length) return "";
+  const reduced = proposals.filter((p) => p.target);
+  const missing = proposals.filter((p) => !p.target);
+  const today = isoDay();
+  function card(p) {
+    const c = clients.get(p.code);
+    const ref =
+      [p.series, p.ref].join(" ").trim() +
+      (p.part !== "1" ? " / " + p.part : "");
+    const reason = p.target
+      ? "Saldo reducido"
+      : p.absentBefore
+        ? "Sigue ausente"
+        : "No aparece";
+    return `<article class="paymentCard">
+      <div class="paymentHead"><b>${esc(c?.name || p.code)}</b><span>${reason}</span></div>
+      <small>${esc(p.code)} · ${esc(ref)} · Vto. ${short(p.due)}</small>
+      <dl>
+        ${p.previous && !p.absentBefore ? "<div><dt>PDF anterior</dt><dd>" + cash(p.previous) + "</dd></div>" : ""}
+        <div><dt>Saldo local</dt><dd>${cash(p.balance)}</dd></div>
+        <div><dt>Nuevo PDF</dt><dd>${p.target ? cash(p.target) : "Ausente"}</dd></div>
+      </dl>
+      <label class="check"><input type="checkbox" name="confirm${p.doc}" data-payment="${p.doc}" ${p.target ? "" : "disabled"}>
+        Registrar pago de ${cash(p.amount)}</label>
+      <div class="pair" hidden>
+        ${field("date" + p.doc, "Fecha del pago", today, 'type="date" required disabled max="' + today + '"')}
+        ${field("memo" + p.doc, "Nota (opcional)", "", 'disabled maxlength="500" placeholder="Método o referencia"')}
+      </div>
+    </article>`;
+  }
+  return (
+    '<section class="reconcile"><h3>Posibles pagos (' +
+    proposals.length +
+    ")</h3><p>" +
+    (previousDate
+      ? "Última importación · " + short(previousDate) + ". "
+      : "Comparación con los documentos PDF guardados. ") +
+    "Marca solo los pagos que hayas verificado. Los demás saldos se conservarán.</p>" +
+    reduced.map(card).join("") +
+    (missing.length
+      ? `<div class="missingNotice"><b>Documentos ausentes (${missing.length})</b>
+      <p>Un listado filtrado puede ocultar facturas pendientes. Comprueba el cobro antes de marcarlo.</p>
+      <label class="check"><input type="checkbox" name="complete">Confirmo que es un listado completo y actualizado</label>
+      </div>` + missing.map(card).join("")
+      : "") +
+    "</section>"
+  );
+}
+function bindPaymentReview(proposals, defaultText, hasNew) {
+  if (!proposals.length) return;
+  const form = dlg.querySelector("form");
+  const submit = form.querySelector("[type=submit]");
+  const controls = proposals.map((p) => ({
+    p,
+    input: form.elements["confirm" + p.doc],
+  }));
+  function update() {
+    let total = 0,
+      count = 0;
+    for (const { p, input } of controls) {
+      if (!p.target) input.disabled = !form.elements.complete.checked;
+      if (input.disabled) input.checked = false;
+      const fields = input.closest("article").querySelector(".pair");
+      fields.hidden = !input.checked;
+      for (const field of fields.querySelectorAll("input"))
+        field.disabled = !input.checked;
+      if (input.checked) {
+        count++;
+        total += p.amount;
+      }
+    }
+    submit.textContent = count
+      ? (hasNew ? "Importar y confirmar " : "Confirmar ") +
+        plural(count, "pago") +
+        " · " +
+        cash(total)
+      : defaultText;
+  }
+  form.querySelector(".reconcile").onchange = update;
+  update();
+}
 async function preview(file) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024)
@@ -1027,7 +1162,13 @@ async function preview(file) {
   const drop = $(".drop");
   drop.innerHTML = "Leyendo documento…";
   try {
-    const { rows } = await request("preview", file);
+    const {
+      rows,
+      proposals,
+      revision,
+      mode: selected,
+      previousDate,
+    } = await request("preview", file);
     if (!dlg.open || !drop.isConnected) return;
     const added = rows.filter((r) => r.status === "Nuevo");
     const clientsByCode = new Map(customers.map((c) => [c.code, c]));
@@ -1062,9 +1203,17 @@ async function preview(file) {
           .join("") +
         "</details>"
       : "";
+    const submitLabel = added.length
+      ? "Importar " + plural(added.length, "documento")
+      : proposals.length
+        ? "Guardar sin pagos"
+        : "Guardar revisión";
+    const conflicts = rows.filter(
+      (r) => !["Nuevo", "Existente", "Posible pago"].includes(r.status),
+    ).length;
     modal(
       "Revisar importación",
-      "<p>" +
+      '<p class="notes">' +
         esc(file.name) +
         " · " +
         portfolio() +
@@ -1076,21 +1225,36 @@ async function preview(file) {
         cash(sum(rows, "amount")) +
         "</b></div></div>" +
         "<p><b>" +
-        added.length +
-        " nuevos · " +
+        plural(added.length, "documento nuevo", "documentos nuevos") +
+        " · " +
         cash(sum(added, "amount")) +
-        "</b>. Se omiten " +
-        (rows.length - added.length) +
-        " documentos existentes o con diferencias. Se conservan los pagos y saldos locales.</p>" +
+        "</b>. " +
+        (conflicts
+          ? plural(conflicts, "documento") +
+            " con diferencias de nombre, fecha o saldo sin actualizar. "
+          : "") +
+        "Los pagos ya registrados se conservan.</p>" +
+        paymentReview(proposals, clientsByCode, previousDate) +
         aliasFields +
-        '<div class="scroll"><table class="preview"><thead><tr><th>Cliente / Doc.</th><th>Vencimiento</th><th>Importe</th><th>Estado</th></tr></thead><tbody>' +
+        '<details class="pdfRows" ' +
+        (proposals.length ? "" : "open") +
+        "><summary>Documentos del PDF (" +
+        rows.length +
+        ')</summary><div class="scroll"><table class="preview"><thead><tr><th>Cliente / Doc.</th><th>Vencimiento</th><th>Importe</th><th>Estado</th></tr></thead><tbody>' +
         rows
           .map(
             (r) =>
               "<tr><td>" +
               esc(pretty(r.name)) +
               "<small>" +
-              esc(r.code + " · " + r.series + " " + r.ref) +
+              esc(
+                r.code +
+                  " · " +
+                  r.series +
+                  " " +
+                  r.ref +
+                  (r.part !== "1" ? " / " + r.part : ""),
+              ) +
               "</small></td><td>" +
               short(r.due) +
               "</td><td>" +
@@ -1100,36 +1264,48 @@ async function preview(file) {
               "</td></tr>",
           )
           .join("") +
-        "</tbody></table></div>",
-      added.length
-        ? "Importar " + added.length + " documentos"
-        : aliasClients.length
-          ? "Guardar alias"
-          : "Cerrar",
+        "</tbody></table></div></details>",
+      submitLabel,
       async (values) => {
         const changes = aliasClients
           .map((c, i) => ({ ...c, value: cleanAlias(values["alias" + i]) }))
           .filter((c) => c.alias !== c.value);
-        if (!added.length && !changes.length) {
-          dlg.close();
-          return;
-        }
-        const res = await request("import", file, changes);
+        const payments = proposals
+          .filter((p) => values["confirm" + p.doc] === "on")
+          .map((p) => ({
+            doc: p.doc,
+            amount: p.amount,
+            target: p.target,
+            paid: values["date" + p.doc],
+            note: values["memo" + p.doc],
+          }));
+        const res = await request("import", file, {
+          revision,
+          mode: selected,
+          aliases: changes,
+          complete: values.complete === "on",
+          payments,
+        });
         dlg.close();
         await refresh();
         navigate("home");
         toast(
-          !added.length
-            ? "Alias actualizados"
-            : plural(
-                res.rows.filter((r) => r.status === "Nuevo").length,
-                "documento importado",
-                "documentos importados",
-              ),
+          [
+            added.length &&
+              plural(added.length, "documento nuevo", "documentos nuevos"),
+            res.paymentCount &&
+              plural(res.paymentCount, "pago registrado", "pagos registrados") +
+                " · " +
+                cash(sum(payments, "amount")),
+            changes.length && "Alias actualizados",
+          ]
+            .filter(Boolean)
+            .join(" · ") || "Revisión guardada sin registrar pagos",
         );
       },
       true,
     );
+    bindPaymentReview(proposals, submitLabel, added.length > 0);
   } catch (e) {
     if (dlg.open && drop.isConnected) {
       choosePDF();
@@ -1432,6 +1608,7 @@ async function action(el) {
         ["detail:" + k, "Ver detalle", "FileText"],
         ...(c.count ? [["collect:" + k, "Registrar pago", "Banknote"]] : []),
         ["new:" + k, "Nuevo cobro", "Plus"],
+        ["contact:" + k, "Añadir nota", "Pencil"],
         ["edit:" + k, "Editar cliente", "Pencil"],
         ...(alerts.includes(c)
           ? [["review:" + k, "Marcar revisado", "Check"]]
@@ -1440,6 +1617,9 @@ async function action(el) {
       break;
     case "detail":
       detail(c);
+      break;
+    case "contact":
+      addContact(c);
       break;
     case "edit":
       edit(c);
